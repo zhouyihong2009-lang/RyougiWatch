@@ -1,0 +1,61 @@
+# Whitelisted files intended for publication
+.gitignore
+ASSET-NOTICE.md
+Config.example.json
+FINAL_RELEASE_REPORT.md
+FINAL_SECRET_SCAN_REPORT.md
+LICENSE
+OPEN_SOURCE_CHECKLIST.md
+PUBLICATION_MANIFEST.txt
+PUBLIC_BUILD_TEST_REPORT.md
+README.md
+RyougiWatch.xcodeproj/project.pbxproj
+RyougiWatch.xcodeproj/project.xcworkspace/contents.xcworkspacedata
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-100.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-102.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-172.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-196.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-216.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-234.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-258.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-48.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-55.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-58.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-80.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-87.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-88.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/AppIcon-92.png
+RyougiWatch/Assets.xcassets/AppIcon.appiconset/Contents.json
+RyougiWatch/Assets.xcassets/Contents.json
+RyougiWatch/ChatView.swift
+RyougiWatch/ChatViewModel.swift
+RyougiWatch/Config.local.xcconfig.example
+RyougiWatch/Config.xcconfig
+RyougiWatch/Configuration.swift
+RyougiWatch/Info.plist
+RyougiWatch/LocalHistory.swift
+RyougiWatch/Message.swift
+RyougiWatch/OpenClawClient.swift
+RyougiWatch/RyougiWatchApp.swift
+RyougiWatch/Theme/DefaultTheme.swift
+RyougiWatch/Theme/RyougiTheme.swift
+RyougiWatch/Theme/ThemeConfig.swift
+RyougiWatch/Theme/ThemeManager.swift
+RyougiWatch2-0-Watch-App-Info.plist
+RyougiWatch2.0 Watch App/Assets.xcassets/AccentColor.colorset/Contents.json
+RyougiWatch2.0 Watch App/Assets.xcassets/AppIcon.appiconset/Contents.json
+RyougiWatch2.0 Watch App/Assets.xcassets/AppIcon.appiconset/NeutralAppIcon.png
+RyougiWatch2.0 Watch App/Assets.xcassets/Contents.json
+RyougiWatch2.0 Watch App/ContentView.swift
+RyougiWatch2.0 Watch App/RyougiWatch2_0App.swift
+Server/README.md
+Server/config.example.env
+Server/requirements.txt
+Server/ryougi-watch-bridge.service.example
+Server/server.py
+Server/start.ps1
+Server/start.sh
+Server/test_server.py
+scripts/audit_release.py
+scripts/test_release_structure.py

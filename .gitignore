@@ -1,0 +1,50 @@
+# Local secrets and configuration
+Server/.env
+RyougiWatch/Config.local.xcconfig
+.env
+*.env
+!config.example.env
+!**/config.example.env
+Config.xcconfig
+Config.local.xcconfig
+Secrets.plist
+*.secrets
+*.secret
+
+# Xcode user data and build products
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+*.xcarchive
+*.ipa
+*.dSYM
+
+# Signing credentials
+*.mobileprovision
+*.p12
+*.pfx
+*.cer
+*.key
+*.pem
+
+# Python and local runtime data
+Server/.venv/
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.db
+*.log
+
+# Editor, OS, temporary, and backup files
+.DS_Store
+.idea/
+.vscode/
+*~
+*.bak
+*.tmp
+*.swp
+
+# Private audit inputs and reports
+audit-private-values.txt
+audit-report-private.md

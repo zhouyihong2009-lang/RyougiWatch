@@ -1,0 +1,5 @@
+// Copy to Config.local.xcconfig for developer-only URL defaults.
+// Tokens are configured in the app and stored in Keychain, never here.
+APP_ENVIRONMENT = production
+BRIDGE_LOCAL_BASE_URL = http:/$()/127.0.0.1:8787
+BRIDGE_PRODUCTION_BASE_URL = https:/$()/your-bridge.example.invalid
