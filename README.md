@@ -1,3 +1,5 @@
+**English** | [简体中文](README.zh-CN.md)
+
 # RyougiWatch / Watch AI
 
 RyougiWatch is a customizable Apple Watch AI assistant client. A fresh installation uses the neutral product name **Watch AI** and assistant name **AI Assistant**. The original Ryougi-inspired appearance remains available only as an optional example theme.
