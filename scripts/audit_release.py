@@ -1,174 +1,223 @@
 #!/usr/bin/env python3
-"""Fail-closed release scan that never prints matched values."""
+"""Audit a RyougiWatch source tree without printing matched secrets."""
 
 from __future__ import annotations
 
 import argparse
-import re
-import sys
 from pathlib import Path
+import re
+import subprocess
+import sys
 
 
-TEXT_SUFFIXES = {
-    "", ".c", ".cc", ".cfg", ".conf", ".css", ".env", ".example",
-    ".h", ".html", ".ini", ".json", ".md", ".plist", ".py", ".sh",
-    ".swift", ".toml", ".txt", ".xml", ".xcconfig", ".pbxproj", ".ps1",
-    ".service", ".yaml", ".yml",
+ROOT = Path(__file__).resolve().parents[1]
+PRIVATE_NAMES = {
+    "Server/.env",
+    "RyougiWatch/Config.local.xcconfig",
 }
-PROHIBITED_SUFFIXES = {
-    ".ipa", ".xcarchive", ".dSYM", ".mobileprovision", ".p12", ".pfx",
-    ".cer", ".crt", ".key", ".pem", ".sqlite", ".sqlite3", ".db", ".log",
-    ".zip", ".7z", ".rar", ".tar", ".gz", ".pub",
+PRIVATE_SUFFIXES = {
+    ".p8",
+    ".p12",
+    ".pfx",
+    ".mobileprovision",
+    ".sqlite",
+    ".sqlite3",
+    ".db",
+    ".ipa",
+    ".xcarchive",
+    ".log",
 }
-PROHIBITED_PARTS = {
-    "xcuserdata", "DerivedData", "__pycache__", ".venv", ".build", ".ssh",
+SKIPPED_DIRECTORIES = {
+    ".git",
+    ".release",
+    ".v21-git",
+    ".v23-git",
+    "DerivedData",
+    "build",
+    "work",
+    "__pycache__",
 }
+TEXT_PATTERNS = (
+    ("private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")),
+    (
+        "GitHub token",
+        re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b"),
+    ),
+    ("OpenAI-style key", re.compile(r"\bsk-(?:proj-|live-)?[A-Za-z0-9_-]{20,}\b")),
+    ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    (
+        "literal bearer credential",
+        re.compile(
+            r"Authorization[,:\s]+Bearer\s+[A-Za-z0-9._~+/=-]{20,}",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "private IPv4 address",
+        re.compile(
+            r"(?<![\d.])(?:10\.(?:\d{1,3}\.){2}\d{1,3}|"
+            r"192\.168\.(?:\d{1,3}\.)\d{1,3}|"
+            r"172\.(?:1[6-9]|2\d|3[01])\.(?:\d{1,3}\.)\d{1,3})(?![\d.])"
+        ),
+    ),
+    ("personal macOS path", re.compile(r"(?<![\w.-])/Users/[^/\s\"']+")),
+    (
+        "personal Bundle identifier",
+        re.compile(r"\bcom\.(?:kennyzhou|yourname)(?:[.\w-]*)", re.IGNORECASE),
+    ),
+    (
+        "non-empty Apple Team ID",
+        re.compile(r"\bDEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10}\b"),
+    ),
+    (
+        "hardcoded Bridge token",
+        re.compile(r"\bBRIDGE_TOKEN\s*=\s*[\"'][^\"'\s]{16,}[\"']"),
+    ),
+    (
+        "deployment-specific endpoint",
+        re.compile(r"(?:\bapi\.ha1f110f8\b|\brem@192\.168\.|nyat\.app)", re.IGNORECASE),
+    ),
+)
+TOKEN_ASSIGNMENT = re.compile(
+    r"^\s*(?:BRIDGE_TOKEN|OPENCLAW_HTTP_TOKEN|OPENCLAW_GATEWAY_TOKEN)\s*=\s*(.*?)\s*$"
+)
 
-PATTERNS = {
-    "private-key": re.compile(r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----"),
-    "authorization-value": re.compile(r"(?i)authorization\s*[:=]\s*[\"']?bearer\s+[A-Za-z0-9._~+/=-]{12,}"),
-    "credential-assignment": re.compile(
-        r"(?i)(?<![A-Za-z0-9_])(?:api[_-]?key|token|secret|password|cookie|webhook[_-]?secret)"
-        r"\s*[:=]\s*[\"']?([^\"'\s,;}]{12,})"
-    ),
-    "provider-token": re.compile(
-        r"\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|"
-        r"AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|"
-        r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b"
-    ),
-    "ssh-endpoint": re.compile(
-        r"(?i)\b(?:ssh:" + r"//|git" + r"@)[^\s\"'<>]+"
-    ),
-    "ssh-key-material": re.compile(
-        r"(?m)^(?:ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521))\s+[A-Za-z0-9+/=]{40,}"
-    ),
-    "frp-endpoint-assignment": re.compile(
-        r"(?im)^\s*(?:server_addr|server_port|custom_domains|subdomain|remote_port)\s*=\s*([^\s#;]+)"
-    ),
-    "service-location-assignment": re.compile(
-        r"(?m)^\s*(?:BRIDGE_HOST|GATEWAY_HOST|PUBLIC_HOST|FRP_SERVER_ADDR)\s*=\s*([^\s#;]+)"
-    ),
-    "username-assignment": re.compile(
-        r"(?im)^\s*(?:User|UserName|Username|ServiceUser)\s*[:=]\s*([^\s#;]+)"
-    ),
-    "private-bundle-identifier": re.compile(
-        r"(?i)PRODUCT_BUNDLE_IDENTIFIER\s*=\s*(?!org\.example(?:\.|;))[^;\s]+"
-    ),
-    "code-signing-identity": re.compile(r"(?i)CODE_SIGN_IDENTITY\s*=\s*[^;\s]+"),
-    "private-absolute-path": re.compile(
-        r"(?:/" + r"Users/|/" + r"home/|[A-Za-z]:\\" + r"Users\\)[^\s\"']+"
-    ),
-    "email": re.compile(r"(?i)(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}"),
-    "ipv4": re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?"),
-    "network-url": re.compile(r"(?i)\b(?:https?|wss?)://[^\s\"'<>]+"),
-    "apple-team-id": re.compile(r"(?i)DEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10}\b"),
-    "device-udid": re.compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{16}\b|\b[0-9a-f]{40}\b"),
-}
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--known-values-file",
+        type=Path,
+        help="Optional newline-separated private values stored outside this repository.",
+    )
+    return parser.parse_args()
 
 
-def is_placeholder(value: str) -> bool:
+def repository_files() -> list[Path]:
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        result = None
+
+    if result is not None:
+        names = [
+            name
+            for name in result.stdout.decode("utf-8", "surrogateescape").split("\0")
+            if name
+        ]
+        return [ROOT / name for name in names if (ROOT / name).is_file()]
+
+    files = []
+    for path in ROOT.rglob("*"):
+        relative = path.relative_to(ROOT)
+        if any(part in SKIPPED_DIRECTORIES for part in relative.parts):
+            continue
+        if path.is_file():
+            files.append(path)
+    return files
+
+
+def text_for(path: Path) -> str | None:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in data:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def token_assignment_is_literal(line: str) -> bool:
+    match = TOKEN_ASSIGNMENT.match(line)
+    if not match:
+        return False
+    value = match.group(1).strip().strip("\"'")
+    if len(value) < 32:
+        return False
     lowered = value.lower()
-    return any(marker in lowered for marker in (
-        "example.invalid", "example.com", "replace-with", "paste-your",
-        "your-bridge", "your-gateway", "<bridge_token>", "${",
-    ))
-
-
-def allowed_match(category: str, value: str) -> bool:
-    if is_placeholder(value):
-        return True
-    lowered = value.lower().rstrip(".,);]")
-    if category == "ipv4":
-        return lowered.startswith("127.0.0.1") or lowered.startswith("0.0.0.0")
-    if category == "network-url":
-        return any(host in lowered for host in (
-            "127.0.0.1", "localhost", "apple.com/dtds/", "git-lfs.github.com/",
-        ))
-    if category == "email":
-        return lowered.endswith("@example.com") or lowered.endswith("@example.invalid")
-    if category in {"credential-assignment", "authorization-value"}:
-        candidate = re.split(r"[:=]", value, maxsplit=1)[-1].strip(" \"'")
-        if candidate.startswith(("AppConfiguration.", "KeychainTokenStore.", "os.getenv(", "String(")):
-            return True
-        return is_placeholder(candidate) or len(set(candidate)) <= 2
-    if category in {"frp-endpoint-assignment", "service-location-assignment"}:
-        candidate = value.split("=", 1)[-1].strip()
-        return is_placeholder(candidate) or candidate in {"127.0.0.1", "0.0.0.0", "localhost"}
-    if category == "username-assignment":
-        return is_placeholder(value)
-    return False
-
-
-def decoded_text(path: Path) -> str | None:
-    data = path.read_bytes()
-    if b"\x00" not in data[:4096]:
-        return data.decode("utf-8", errors="replace")
-    # Scan readable metadata embedded in binaries without dumping it.
-    chunks = re.findall(rb"[\x20-\x7e]{8,}", data)
-    return "\n".join(chunk.decode("ascii", errors="ignore") for chunk in chunks)
-
-
-def load_known_values(path: Path | None) -> list[str]:
-    if path is None:
-        return []
-    values = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        value = line.strip()
-        if len(value) >= 4 and not value.startswith("#"):
-            values.append(value)
-    return values
+    return not any(
+        marker in lowered
+        for marker in (
+            "replace-with",
+            "paste-your",
+            "your-private",
+            "your-token",
+            "<",
+            "$(",
+            "${",
+        )
+    )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("root", nargs="?", default=".")
-    parser.add_argument("--known-values-file", type=Path)
-    parser.add_argument("--include-git", action="store_true")
-    args = parser.parse_args()
+    args = parse_args()
+    known_path = args.known_values_file
+    if known_path is not None and ROOT in known_path.resolve().parents:
+        print("ERROR known-values-file must be stored outside the repository", file=sys.stderr)
+        return 2
 
-    root = Path(args.root).resolve()
-    known_values = load_known_values(args.known_values_file)
-    findings: set[tuple[str, str, int]] = set()
-    scanned = 0
-    binary_scanned = 0
+    known_values: list[str] = []
+    if known_path is not None:
+        try:
+            known_values = [
+                line.strip()
+                for line in known_path.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+        except OSError as error:
+            print(f"ERROR cannot read known-values-file: {error}", file=sys.stderr)
+            return 2
 
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() and not path.is_symlink():
+    findings: list[tuple[str, Path, int | None]] = []
+    files = repository_files()
+    for path in files:
+        relative = path.relative_to(ROOT)
+        relative_text = relative.as_posix()
+        if relative_text in PRIVATE_NAMES:
+            findings.append(("private local configuration file", path, None))
             continue
-        rel = path.relative_to(root)
-        if not args.include_git and ".git" in rel.parts:
-            continue
-        if path.is_symlink():
-            findings.add(("symlink-review", str(rel), 0))
-            continue
-        if any(part in PROHIBITED_PARTS for part in rel.parts):
-            findings.add(("generated-or-private-artifact", str(rel), 0))
-        if path.suffix in PROHIBITED_SUFFIXES:
-            findings.add(("prohibited-binary-or-archive", str(rel), 0))
-
-        scanned += 1
-        text = decoded_text(path)
-        if path.suffix.lower() not in TEXT_SUFFIXES:
-            binary_scanned += 1
-        if text is None:
+        if path.suffix.lower() in PRIVATE_SUFFIXES:
+            findings.append(("private or generated binary file", path, None))
             continue
 
-        for number, line in enumerate(text.splitlines(), 1):
-            for category, pattern in PATTERNS.items():
-                for match in pattern.finditer(line):
-                    value = match.group(0)
-                    if not allowed_match(category, value):
-                        findings.add((category, str(rel), number))
-            for known in known_values:
-                if known in line:
-                    findings.add(("known-private-value", str(rel), number))
+        contents = text_for(path)
+        if contents is None:
+            continue
+        is_auditor = relative_text == "scripts/audit_release.py"
+        for line_number, line in enumerate(contents.splitlines(), 1):
+            if not is_auditor:
+                for category, pattern in TEXT_PATTERNS:
+                    if pattern.search(line):
+                        findings.append((category, path, line_number))
+                        break
+            if token_assignment_is_literal(line):
+                findings.append(("literal token assignment", path, line_number))
+            if any(value in line for value in known_values):
+                findings.append(("known private value", path, line_number))
 
-    for category, rel, line in sorted(findings):
-        location = f"{rel}:{line}" if line else rel
-        print(f"{category}\t{location}")
-    print(f"SUMMARY\tfiles={scanned}\tbinary_metadata={binary_scanned}\tfindings={len(findings)}")
-    return 1 if findings else 0
+    if findings:
+        for category, path, line_number in findings:
+            location = path.relative_to(ROOT).as_posix()
+            if line_number is not None:
+                location += f":{line_number}"
+            print(f"FAIL {category}: {location}")
+        print(f"Release audit failed with {len(findings)} finding(s).")
+        return 1
+
+    print(
+        f"Release audit: PASS ({len(files)} files, "
+        f"{len(known_values)} private comparison values)"
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

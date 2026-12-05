@@ -8,5 +8,7 @@
 	<string>$(BRIDGE_LOCAL_BASE_URL)</string>
 	<key>BridgeProductionBaseURL</key>
 	<string>$(BRIDGE_PRODUCTION_BASE_URL)</string>
+	<key>BridgeToken</key>
+	<string>$(BRIDGE_TOKEN)</string>
 </dict>
 </plist>

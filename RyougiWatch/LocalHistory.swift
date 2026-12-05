@@ -54,7 +54,7 @@ enum LocalHistory {
         let activeID = archive.activeConversationID.flatMap { requestedID in
             retained.contains(where: { $0.id == requestedID }) ? requestedID : nil
         } ?? retained.first?.id
-        let pendingRequest = archive.pendingRequest.flatMap { request in
+        let pendingRequest: PendingRequest? = archive.pendingRequest.flatMap { request in
             guard retained.contains(where: { conversation in
                 conversation.id == request.conversationID &&
                 conversation.messages.contains(where: { $0.id == request.messageID })

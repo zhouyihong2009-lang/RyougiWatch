@@ -1,9 +1,7 @@
 # Asset notice
 
-The app icons in this release candidate are newly generated neutral placeholder artwork. They replace the private project's character imagery and earlier icon files, whose redistribution rights were not established during the audit.
+The public source snapshot uses a neutral crossed-blade emblem as its application icon. The original character portrait artwork present in the private development tree is excluded from the public release.
 
-The project uses Apple SF Symbols through SwiftUI system image names; no SF Symbols files are redistributed here.
+System icons are referenced by Apple SF Symbol names and are not redistributed as standalone image files. No third-party font, proprietary screenshot, character illustration, or binary framework is included.
 
-No bundled custom fonts or third-party binary frameworks were found in the release file set.
-
-The repository's MIT License covers the newly generated placeholder artwork to the extent the project contributors hold rights in it. No claim is made over Apple SF Symbols or other platform assets supplied by Apple at runtime.
+The app names and theme controls are source configuration. Users are responsible for the rights and attribution requirements of any names or visual assets they add to their own builds.

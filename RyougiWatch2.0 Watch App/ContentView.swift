@@ -1,6 +1,8 @@
 //
 //  ContentView.swift
-//  Watch AI generic preview.
+//  RyougiWatch2.0 Watch App
+//
+//  Created by 曾静 on 2026/8/20.
 //
 
 import SwiftUI
@@ -11,7 +13,7 @@ struct ContentView: View {
             Image(systemName: "globe")
                 .imageScale(.large)
                 .foregroundStyle(.tint)
-            Text("Watch AI")
+            Text("Hello, world!")
         }
         .padding()
     }
