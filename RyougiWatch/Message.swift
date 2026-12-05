@@ -28,6 +28,7 @@ enum AppRequestErrorStage: String, Codable, Equatable {
     case bridgeRequest
     case openClaw
     case responseParsing
+    case notifications
     case unknown
 
     var displayName: String {
@@ -44,6 +45,8 @@ enum AppRequestErrorStage: String, Codable, Equatable {
             return "Bridge → OpenClaw"
         case .responseParsing:
             return "Bridge → Watch Parsing"
+        case .notifications:
+            return "Local Notifications"
         case .unknown:
             return "Unknown"
         }
@@ -250,6 +253,16 @@ struct AppRequestError: Error, Identifiable, Equatable {
         )
     }
 
+    static func localNotificationFailed(requestID: UUID, timestamp: Date = Date()) -> AppRequestError {
+        make(
+            category: .unknown,
+            technicalCode: "LocalNotificationSchedulingFailed",
+            stage: .notifications,
+            requestID: requestID,
+            timestamp: timestamp
+        )
+    }
+
     static func unknown(_ error: Error, requestID: UUID, timestamp: Date = Date()) -> AppRequestError {
 #if DEBUG
         let nsError = error as NSError
@@ -403,6 +416,7 @@ enum RequestLifecycleState: String, Codable, Equatable {
     case idle
     case sending
     case receiving
+    case waitingForReply
     case completed
     case failed
 }
@@ -416,7 +430,9 @@ struct PendingRequest: Identifiable, Codable, Equatable {
     let createdAt: Date
     var attemptCount: Int
     var state: RequestLifecycleState
+    var jobID: UUID? = nil
     var error: ErrorHistoryEntry? = nil
+    var thinkingLevel: ThinkingLevel? = nil
 
     var id: UUID { requestID }
 }
@@ -438,6 +454,7 @@ struct Message: Identifiable, Codable, Equatable {
     let text: String
     let createdAt: Date
     let requestID: UUID?
+    let jobID: UUID?
     var deliveryState: MessageDeliveryState
 
     init(
@@ -446,6 +463,7 @@ struct Message: Identifiable, Codable, Equatable {
         text: String,
         createdAt: Date = Date(),
         requestID: UUID? = nil,
+        jobID: UUID? = nil,
         deliveryState: MessageDeliveryState = .sent
     ) {
         self.id = id
@@ -453,6 +471,7 @@ struct Message: Identifiable, Codable, Equatable {
         self.text = text
         self.createdAt = createdAt
         self.requestID = requestID
+        self.jobID = jobID
         self.deliveryState = deliveryState
     }
 
@@ -462,6 +481,7 @@ struct Message: Identifiable, Codable, Equatable {
         case text
         case createdAt
         case requestID
+        case jobID
         case deliveryState
     }
 
@@ -472,6 +492,7 @@ struct Message: Identifiable, Codable, Equatable {
         text = try container.decode(String.self, forKey: .text)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         requestID = try container.decodeIfPresent(UUID.self, forKey: .requestID)
+        jobID = try container.decodeIfPresent(UUID.self, forKey: .jobID)
         deliveryState = try container.decodeIfPresent(MessageDeliveryState.self, forKey: .deliveryState) ?? .sent
     }
 
@@ -482,6 +503,7 @@ struct Message: Identifiable, Codable, Equatable {
         try container.encode(text, forKey: .text)
         try container.encode(createdAt, forKey: .createdAt)
         try container.encodeIfPresent(requestID, forKey: .requestID)
+        try container.encodeIfPresent(jobID, forKey: .jobID)
         try container.encode(deliveryState, forKey: .deliveryState)
     }
 }

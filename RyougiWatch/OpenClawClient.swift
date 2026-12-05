@@ -12,27 +12,129 @@ struct OpenClawClient {
         let success: Bool
     }
 
+    private struct AsyncChatRequest: Encodable {
+        let message: String
+        let session_id: String
+        let request_id: String
+        let conversation_id: String
+        let retry_failed: Bool
+        let thinking_level: ThinkingLevel?
+    }
+
     private let session: URLSession
 
-    init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = 120
-        configuration.waitsForConnectivity = true
-        session = URLSession(configuration: configuration)
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 60
+            configuration.timeoutIntervalForResource = 120
+            configuration.waitsForConnectivity = true
+            self.session = URLSession(configuration: configuration)
+        }
+    }
+
+    func health() async throws -> BridgeHealth {
+        let requestID = UUID()
+        guard let url = AppConfiguration.endpointURL(path: "health") else {
+            throw AppRequestError.notConfigured(requestID: requestID)
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        request.httpMethod = "GET"
+        return try await decode(BridgeHealth.self, request: request, requestID: requestID)
+    }
+
+    func deepDiagnostics(environment: AppEnvironment = AppConfiguration.environment) async throws -> DeepDiagnosticsResponse {
+        let requestID = UUID()
+        let request = try authenticatedRequest(
+            path: "v1/diagnostics",
+            method: "GET",
+            requestID: requestID,
+            environment: environment
+        )
+        return try await decode(DeepDiagnosticsResponse.self, request: request, requestID: requestID)
+    }
+
+    func createJob(
+        message: String,
+        sessionID: String,
+        requestID: UUID,
+        conversationID: UUID,
+        thinkingLevel: ThinkingLevel? = nil
+    ) async throws -> AsyncChatJob {
+        var request = try authenticatedRequest(path: "v1/chat/jobs", method: "POST", requestID: requestID)
+        do {
+            request.httpBody = try JSONEncoder().encode(
+                AsyncChatRequest(
+                    message: message,
+                    session_id: sessionID,
+                    request_id: requestID.uuidString.lowercased(),
+                    conversation_id: conversationID.uuidString.lowercased(),
+                    retry_failed: true,
+                    thinking_level: thinkingLevel
+                )
+            )
+        } catch {
+            throw AppRequestError.requestEncoding(requestID: requestID)
+        }
+        return try await decode(AsyncChatJob.self, request: request, requestID: requestID)
+    }
+
+    func fetchJob(_ jobID: UUID, requestID: UUID) async throws -> AsyncChatJob {
+        var request = try authenticatedRequest(
+            path: "v1/chat/jobs/\(jobID.uuidString.lowercased())",
+            method: "GET",
+            requestID: requestID
+        )
+        request.timeoutInterval = 10
+        return try await decode(AsyncChatJob.self, request: request, requestID: requestID)
+    }
+
+    func streamJob(
+        _ jobID: UUID,
+        requestID: UUID,
+        onUpdate: @MainActor (AsyncChatJob) -> Void
+    ) async throws -> AsyncChatJob? {
+        var request = try authenticatedRequest(
+            path: "v1/chat/jobs/\(jobID.uuidString.lowercased())/events",
+            method: "GET",
+            requestID: requestID
+        )
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 18
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse,
+              http.statusCode == 200,
+              http.mimeType == "text/event-stream" else {
+            throw AppRequestError.invalidHTTPResponse(requestID: requestID)
+        }
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard let job = try Self.decodeJobEvent(line) else { continue }
+            guard job.success, job.jobID == jobID, job.requestID == requestID else {
+                throw AppRequestError.responseParsing(requestID: requestID)
+            }
+            switch job.status {
+            case .completed, .failed:
+                return job
+            case .queued, .running:
+                await onUpdate(job)
+            }
+        }
+        return nil
+    }
+
+    static func decodeJobEvent(_ line: String) throws -> AsyncChatJob? {
+        // The Bridge sends one JSON snapshot on each data line.
+        guard line.hasPrefix("data: ") else { return nil }
+        return try JSONDecoder().decode(AsyncChatJob.self, from: Data(line.dropFirst(6).utf8))
     }
 
     func send(message: String, sessionID: String, requestID: UUID) async throws -> String {
-        guard let url = AppConfiguration.bridgeURL,
-              let token = AppConfiguration.bridgeToken else {
-            throw AppRequestError.notConfigured(requestID: requestID)
-        }
-
-        var request = URLRequest(url: url)
+        var request = try authenticatedRequest(path: "chat", method: "POST", requestID: requestID)
         request.timeoutInterval = 60
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         do {
             request.httpBody = try JSONEncoder().encode(
                 ChatRequest(
@@ -44,7 +146,39 @@ struct OpenClawClient {
         } catch {
             throw AppRequestError.requestEncoding(requestID: requestID)
         }
+        let decoded = try await decode(ChatResponse.self, request: request, requestID: requestID)
+        guard decoded.success else {
+            throw AppRequestError.bridgeRejected(requestID: requestID)
+        }
+        let reply = (decoded.reply ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !reply.isEmpty else {
+            throw AppRequestError.emptyReply(requestID: requestID)
+        }
+        return reply
+    }
 
+    private func authenticatedRequest(
+        path: String,
+        method: String,
+        requestID: UUID,
+        environment: AppEnvironment? = nil
+    ) throws -> URLRequest {
+        guard let url = AppConfiguration.endpointURL(path: path, environment: environment),
+              let token = AppConfiguration.bridgeToken else {
+            throw AppRequestError.notConfigured(requestID: requestID)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    private func decode<Response: Decodable>(
+        _ type: Response.Type,
+        request: URLRequest,
+        requestID: UUID
+    ) async throws -> Response {
         let data: Data
         let response: URLResponse
         do {
@@ -52,34 +186,20 @@ struct OpenClawClient {
         } catch let error as URLError {
             throw AppRequestError.fromURL(error, requestID: requestID)
         } catch is CancellationError {
-            throw AppRequestError.fromURL(URLError(.cancelled), requestID: requestID)
+            throw CancellationError()
         } catch {
             throw AppRequestError.unknown(error, requestID: requestID)
         }
-
         guard let http = response as? HTTPURLResponse else {
             throw AppRequestError.invalidHTTPResponse(requestID: requestID)
         }
-
         guard (200...299).contains(http.statusCode) else {
             throw AppRequestError.fromHTTPStatus(http.statusCode, requestID: requestID)
         }
-
-        let decoded: ChatResponse
         do {
-            decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
+            return try JSONDecoder().decode(type, from: data)
         } catch {
             throw AppRequestError.responseParsing(requestID: requestID)
         }
-
-        guard decoded.success else {
-            throw AppRequestError.bridgeRejected(requestID: requestID)
-        }
-
-        let reply = (decoded.reply ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !reply.isEmpty else {
-            throw AppRequestError.emptyReply(requestID: requestID)
-        }
-        return reply
     }
 }

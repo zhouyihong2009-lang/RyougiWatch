@@ -1,1 +1,1 @@
-# Ryougi Bridge uses only the Python standard library.
+# V23.1 Bridge runtime uses the Python standard library only.

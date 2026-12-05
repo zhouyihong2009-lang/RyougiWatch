@@ -8,8 +8,10 @@
     <string>$(BRIDGE_LOCAL_BASE_URL)</string>
     <key>BridgeProductionBaseURL</key>
     <string>$(BRIDGE_PRODUCTION_BASE_URL)</string>
+    <key>BridgeToken</key>
+    <string>$(BRIDGE_TOKEN)</string>
     <key>CFBundleDisplayName</key>
-    <string>Watch AI</string>
+    <string>两仪式</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -21,9 +23,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>2.5.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>WKApplication</key>
     <true/>
     <key>WKWatchOnly</key>

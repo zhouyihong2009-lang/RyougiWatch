@@ -1,0 +1,26 @@
+[Unit]
+Description=Ryougi Watch OpenClaw Bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=REPLACE_WITH_YOUR_LINUX_USERNAME
+WorkingDirectory=REPLACE_WITH_FULL_SERVER_DIRECTORY
+EnvironmentFile=REPLACE_WITH_FULL_SERVER_DIRECTORY/.env
+Environment="PATH=REPLACE_WITH_OPENCLAW_BIN_DIRECTORY:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart="REPLACE_WITH_FULL_SERVER_DIRECTORY/.venv/bin/python" "REPLACE_WITH_FULL_SERVER_DIRECTORY/server.py"
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=false
+StateDirectory=ryougi-watch-bridge
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/ryougi-watch-bridge
+
+[Install]
+WantedBy=multi-user.target

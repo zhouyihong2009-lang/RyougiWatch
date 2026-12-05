@@ -1,12 +1,12 @@
-#!/bin/sh
+#!/usr/bin/env sh
 set -eu
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+cd "$SCRIPT_DIR"
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-cd "$script_dir"
-
-if [ ! -f .env ]; then
-    echo "Missing Server/.env; copy config.example.env and configure it first." >&2
-    exit 1
+PYTHON="$SCRIPT_DIR/.venv/bin/python"
+if [ ! -x "$PYTHON" ]; then
+  echo "Missing $SCRIPT_DIR/.venv. Run ./install_service.sh first." >&2
+  exit 1
 fi
 
-exec python3 server.py
+exec "$PYTHON" "$SCRIPT_DIR/server.py"
