@@ -2,7 +2,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import tempfile
 import threading
 import time
@@ -30,8 +29,7 @@ def config(mode="mock", data_dir=None, workers=2):
         port=0,
         bridge_token=TOKEN,
         mode=mode,
-        openclaw_command="openclaw",
-        openclaw_agent="main",
+        openclaw_agent="watch-chat",
         openclaw_timeout_seconds=10,
         upstream_url="",
         upstream_token="",
@@ -111,8 +109,6 @@ class StreamingGateway:
         (self.package / "package.json").write_text(json.dumps({
             "name": "openclaw", "exports": {"./plugin-sdk/gateway-runtime": "./gateway.mjs"},
         }))
-        self.executable = self.package / "openclaw"
-        self.executable.touch(mode=0o700)
         (self.package / "ending").write_text(self.ending)
         (self.package / "gateway.mjs").write_text(r"""
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -122,22 +118,46 @@ export class GatewayClient {
     constructor(options) { this.options = options; }
     start() { queueMicrotask(() => this.options.onHelloOk()); }
     async request(method, args) {
+        if (process.env.BRIDGE_TEST_ENV_SENTINEL !== undefined) {
+            throw new Error("Bridge inherited an unrelated environment variable");
+        }
         const {onEvent, onClose, url, token, scopes} = this.options;
         writeFileSync(file("request.json"), JSON.stringify({method,args,url,token,scopes}));
-        const emit = (state, text, runId = args.idempotencyKey) => onEvent({
+        const emit = (state, text, runId = args.idempotencyKey, sessionKey = args.sessionKey) => onEvent({
             event: "chat",
-            payload: { runId, sessionKey: args.sessionKey, state, errorMessage: "private upstream error",
+            payload: { runId, sessionKey, state, errorMessage: "private upstream error",
+                errorCode: ending === "timeout" ? "TIMEOUT" : undefined,
                 message: { role: "assistant", content: [{type: "thinking", thinking: "private"},
                     {type: "text", text}] } }
         });
+        const ending = readFileSync(file("ending"), "utf8");
         emit("delta", "unrelated event", "other-job");
+        emit("delta", "foreign session", args.idempotencyKey, "agent:watch-chat:another-session");
+        if (ending === "staged") {
+            const waitFor = name => new Promise(resolve => {
+                this.poll = setInterval(() => {
+                    if (!existsSync(file(name))) return;
+                    clearInterval(this.poll);
+                    resolve();
+                }, 20);
+            });
+            await waitFor("ack");
+            void (async () => {
+                await waitFor("reasoning");
+                emit("delta", "");
+                await waitFor("release");
+                emit("final", "answer");
+            })();
+            return {runId: args.idempotencyKey, status: "started"};
+        }
         emit("delta", "第一段\n");
         this.poll = setInterval(() => {
             if (!existsSync(file("release"))) return;
             clearInterval(this.poll);
-            const ending = readFileSync(file("ending"), "utf8");
             if (ending === "done") emit("final", "第一段\n第二段");
+            if (ending === "attachment") emit("final", "附件如下\n\n````file:说明.txt\nα\n  beta\n```\n````\n");
             if (ending === "error") emit("error", "");
+            if (ending === "timeout") emit("error", "");
             if (ending === "eof") onClose();
         }, 30);
         return {runId: args.idempotencyKey, status: "started"};
@@ -160,7 +180,7 @@ export class GatewayClient {
     def bridge(self):
         app = RunningServer("openclaw-gateway")
         app.config = replace(
-            app.config, openclaw_command=str(self.executable), gateway_token=TOKEN,
+            app.config, gateway_sdk_root=str(self.package), gateway_token=TOKEN,
             gateway_thinking_levels=("off", "high", "max"),
         )
         return app
@@ -176,6 +196,23 @@ def next_snapshot(response):
 
 
 class BridgeHTTPTests(unittest.TestCase):
+    def test_photo_is_forwarded_as_gateway_attachment(self):
+        # A tiny JPEG fixture; the test verifies the exact wire bytes.
+        photo = "/9j/2Q=="
+        with StreamingGateway() as gateway, gateway.bridge() as app:
+            _, health = app.request("/health")
+            self.assertIn("image_attachments", health["capabilities"])
+            status, job = app.create_job(photo=photo)
+            self.assertEqual(status, 202)
+            deadline = time.monotonic() + 3
+            while not (gateway.package / "request.json").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(gateway.request["args"]["attachments"], [
+                {"type": "image", "mimeType": "image/jpeg", "content": photo, "fileName": "photo.jpg"}
+            ])
+            gateway.release()
+            self.assertEqual(app.await_terminal(job["job_id"])[1]["status"], "completed")
+
     def test_health_keeps_legacy_fields_and_adds_capabilities(self):
         with RunningServer() as app:
             status, payload = app.request("/health")
@@ -276,6 +313,9 @@ class BridgeHTTPTests(unittest.TestCase):
             self.assertEqual(app.request("/chat", {"message": "  "})[0], 400)
             self.assertEqual(app.request("/chat", {"message": "ok", "session_id": "bad session!"})[0], 400)
             self.assertEqual(app.request("/v1/chat/jobs/" + str(uuid.uuid4()))[0], 404)
+            self.assertNotIn("direct_models", app.request("/health")[1])
+            status, unavailable = app.create_job(model="vendor/fast")
+            self.assertEqual((status, unavailable["error_code"]), (503, "DIRECT_NOT_CONFIGURED"))
 
     @unittest.skipUnless(shutil.which("node"), "OpenClaw streaming requires Node.js")
     def test_stream_publishes_text_before_completion_and_reconnects_to_same_job(self):
@@ -312,7 +352,7 @@ class BridgeHTTPTests(unittest.TestCase):
             self.assertEqual(sent["url"], "ws://127.0.0.1:18789")
             self.assertEqual(sent["token"], TOKEN)
             self.assertEqual(sent["scopes"], ["operator.read", "operator.write"])
-            self.assertEqual(sent["args"]["sessionKey"], "agent:main:watch-main")
+            self.assertEqual(sent["args"]["sessionKey"], "agent:watch-chat:watch-main")
             self.assertEqual(sent["args"]["message"], "你好")
             self.assertFalse(sent["args"]["deliver"])
             self.assertEqual(sent["args"]["thinking"], "off")
@@ -337,8 +377,42 @@ class BridgeHTTPTests(unittest.TestCase):
             self.assertEqual(gateway.request["args"]["thinking"], "max")
 
     @unittest.skipUnless(shutil.which("node"), "OpenClaw streaming requires Node.js")
+    def test_gateway_ack_and_session_scoped_reasoning_drive_phases(self):
+        with StreamingGateway("staged") as gateway, gateway.bridge() as app:
+            _, job = app.create_job(session_id="watch-other", show_thinking=True)
+            path = "/v1/chat/jobs/" + job["job_id"]
+            deadline = time.monotonic() + 2
+            while not (gateway.package / "request.json").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            request = urllib.request.Request(app.base + path + "/events",
+                                             headers={"Authorization": "Bearer " + TOKEN})
+            try:
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    dispatching = next_snapshot(response)
+                    self.assertEqual(dispatching["phase"], "dispatching")
+                    self.assertNotIn("partial_result", dispatching)
+                    deadline = time.monotonic() + 3
+                    while not (gateway.package / "request.json").exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertEqual(gateway.request["args"]["sessionKey"], "agent:watch-chat:watch-other")
+                    (gateway.package / "ack").touch()
+                    delivered = next_snapshot(response)
+                    self.assertEqual(delivered["phase"], "delivered")
+                    self.assertNotIn("partial_result", delivered)
+                    (gateway.package / "reasoning").touch()
+                    thinking = next_snapshot(response)
+                    self.assertEqual(thinking["phase"], "thinking")
+                    self.assertNotIn("thinking_preview", thinking)
+                    self.assertNotIn("private", json.dumps(thinking))
+                    gateway.release()
+                    self.assertEqual(next_snapshot(response)["result"], "answer")
+            finally:
+                for stage in ("ack", "reasoning", "release"):
+                    (gateway.package / stage).touch()
+
+    @unittest.skipUnless(shutil.which("node"), "OpenClaw streaming requires Node.js")
     def test_incomplete_or_failed_stream_does_not_publish_a_final_result(self):
-        for ending in ("eof", "error"):
+        for ending in ("eof", "error", "timeout"):
             with self.subTest(ending=ending), StreamingGateway(ending) as gateway, gateway.bridge() as app:
                 _, created = app.create_job()
                 job_id = created["job_id"]
@@ -353,6 +427,8 @@ class BridgeHTTPTests(unittest.TestCase):
                 gateway.release()
                 _, failed = app.await_terminal(job_id)
                 self.assertEqual(failed["status"], "failed")
+                self.assertEqual(failed["error_code"],
+                                 "OPENCLAW_TIMEOUT" if ending == "timeout" else "OPENCLAW_UNAVAILABLE")
                 self.assertNotIn("result", failed)
                 self.assertNotIn("partial_result", failed)
                 self.assertNotIn("private upstream error", json.dumps(failed))
@@ -433,21 +509,6 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(server.extract_reply({"reply": "a"}), "a")
         self.assertEqual(server.extract_reply({"result": {"payloads": [{"text": "b"}]}}), "b")
         self.assertEqual(server.extract_reply({"messages": [{"content": "d"}]}), "d")
-
-    @mock.patch("server.subprocess.run")
-    def test_cli_uses_fixed_agent_session(self, run):
-        run.return_value = mock.Mock(returncode=0, stdout='{"reply":"ok"}', stderr="")
-        adapter = server.OpenClawAdapter(config("cli"))
-        self.assertEqual(adapter.chat("hello", "watch-main"), "ok")
-        args = run.call_args.args[0]
-        self.assertIn("agent:main:watch-main", args)
-        self.assertFalse(run.call_args.kwargs["shell"])
-
-    @mock.patch("server.subprocess.run")
-    def test_cli_timeout(self, run):
-        run.side_effect = subprocess.TimeoutExpired(cmd="openclaw", timeout=20)
-        with self.assertRaises(TimeoutError):
-            server.OpenClawAdapter(config("cli")).chat("hello", "watch-main")
 
     def test_config_rejects_short_token(self):
         values = {

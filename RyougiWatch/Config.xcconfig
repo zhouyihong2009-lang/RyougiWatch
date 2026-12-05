@@ -1,7 +1,7 @@
-// Safe defaults. Private values override these through the optional local file.
-// Switch APP_ENVIRONMENT between local and production without changing Swift code.
-APP_ENVIRONMENT = local
+// Safe public defaults. Configure your own Bridge URL and token in the app.
+// Optional private build values can override these through Config.local.xcconfig.
+APP_ENVIRONMENT = production
 BRIDGE_LOCAL_BASE_URL = http:/$()/127.0.0.1:8787
-BRIDGE_PRODUCTION_BASE_URL = https:/$()/replace-with-your-tunnel-hostname.invalid
+BRIDGE_PRODUCTION_BASE_URL =
 BRIDGE_TOKEN =
 #include? "Config.local.xcconfig"

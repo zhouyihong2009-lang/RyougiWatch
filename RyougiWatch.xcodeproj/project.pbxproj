@@ -19,6 +19,8 @@
 		A1000000000000000000000A /* NotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000D /* NotificationManager.swift */; };
 		A1000000000000000000000B /* StartupDiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000E /* StartupDiagnosticsView.swift */; };
 		A1000000000000000000000C /* WatchPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000F /* WatchPreferences.swift */; };
+		A1000000000000000000000D /* WatchAttachmentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* WatchAttachmentsView.swift */; };
+		A1000000000000000000000E /* WatchAttachmentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* WatchAttachmentsView.swift */; };
 		A34E01BB3036FB5900832F95 /* RyougiWatch2.0 Watch App.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = A34E01BA3036FB5900832F95 /* RyougiWatch2.0 Watch App.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A34E01CC3036FC7700832F95 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* ChatView.swift */; };
 		A34E01CD3036FC7E00832F95 /* Message.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* Message.swift */; };
@@ -80,6 +82,7 @@
 		A2000000000000000000000D /* NotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationManager.swift; sourceTree = "<group>"; };
 		A2000000000000000000000E /* StartupDiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartupDiagnosticsView.swift; sourceTree = "<group>"; };
 		A2000000000000000000000F /* WatchPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchPreferences.swift; sourceTree = "<group>"; };
+		A20000000000000000000010 /* WatchAttachmentsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchAttachmentsView.swift; sourceTree = "<group>"; };
 		A34E01B53036FB5900832F95 /* RyougiWatch2.0.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RyougiWatch2.0.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A34E01BA3036FB5900832F95 /* RyougiWatch2.0 Watch App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "RyougiWatch2.0 Watch App.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000000000000000000001 /* V23Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V23Tests.swift; sourceTree = "<group>"; };
@@ -139,6 +142,7 @@
 				A2000000000000000000000D /* NotificationManager.swift */,
 				A2000000000000000000000E /* StartupDiagnosticsView.swift */,
 				A2000000000000000000000F /* WatchPreferences.swift */,
+				A20000000000000000000010 /* WatchAttachmentsView.swift */,
 				A20000000000000000000008 /* Info.plist */,
 				A20000000000000000000009 /* Config.xcconfig */,
 				A2000000000000000000000B /* Assets.xcassets */,
@@ -329,6 +333,7 @@
 				A34E01D33036FC9A00832F95 /* NotificationManager.swift in Sources */,
 				A34E01D43036FC9A00832F95 /* StartupDiagnosticsView.swift in Sources */,
 				A34E01D53036FC9A00832F95 /* WatchPreferences.swift in Sources */,
+				A1000000000000000000000D /* WatchAttachmentsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -347,6 +352,7 @@
 				A1000000000000000000000A /* NotificationManager.swift in Sources */,
 				A1000000000000000000000B /* StartupDiagnosticsView.swift in Sources */,
 				A1000000000000000000000C /* WatchPreferences.swift in Sources */,
+				A1000000000000000000000E /* WatchAttachmentsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -411,7 +417,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
@@ -442,7 +448,7 @@
 					"@executable_path/Frameworks",
 				);
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.5.1;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -501,7 +507,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -526,7 +532,7 @@
 					"@executable_path/Frameworks",
 				);
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.5.1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.example.ryougiwatch.watchkitapp";
@@ -580,7 +586,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -602,7 +608,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = RyougiWatch2.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.5.1;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -651,7 +657,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -667,7 +673,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = RyougiWatch2.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.5.1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = org.example.ryougiwatch;
@@ -703,12 +709,12 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RyougiWatch/Info.plist;
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.5.1;
 				PRODUCT_BUNDLE_IDENTIFIER = org.example.ryougiwatch.standalone;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
@@ -728,11 +734,11 @@
 				APP_ENVIRONMENT = production;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RyougiWatch/Info.plist;
-				MARKETING_VERSION = 2.5.0;
+				MARKETING_VERSION = 2.5.1;
 				PRODUCT_BUNDLE_IDENTIFIER = org.example.ryougiwatch.standalone;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
@@ -753,6 +759,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
+				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = "org.example.ryougiwatch.watchkitappTests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;

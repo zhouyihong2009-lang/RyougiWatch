@@ -37,6 +37,20 @@ enum ChatTextSize: String, CaseIterable {
     }
 }
 
+enum ThemeAccent: String, CaseIterable {
+    case crimson, jade, ice, violet, amber
+
+    var title: String {
+        switch self {
+        case .crimson: return "绯红"
+        case .jade: return "翡翠"
+        case .ice: return "冰蓝"
+        case .violet: return "暮紫"
+        case .amber: return "琥珀"
+        }
+    }
+}
+
 enum ThinkingLevel: String, Codable {
     case off, high, max
 
@@ -53,6 +67,7 @@ enum ThinkingLevel: String, Codable {
 final class WatchPreferences: ObservableObject {
     private enum Key: String {
         case replyDisplay, typingSpeed, chatTextSize, replyNotificationsEnabled, notificationPreview, thinkingLevel
+        case showThinkingSummary, directModel, themeAccent
 
         var name: String { "Ryougi.settings." + rawValue }
     }
@@ -75,6 +90,15 @@ final class WatchPreferences: ObservableObject {
     @Published var thinkingLevel: ThinkingLevel {
         didSet { defaults.set(thinkingLevel.rawValue, forKey: Key.thinkingLevel.name) }
     }
+    @Published var showThinkingSummary: Bool {
+        didSet { defaults.set(showThinkingSummary, forKey: Key.showThinkingSummary.name) }
+    }
+    @Published var directModel: String? {
+        didSet { defaults.set(directModel, forKey: Key.directModel.name) }
+    }
+    @Published var themeAccent: ThemeAccent {
+        didSet { defaults.set(themeAccent.rawValue, forKey: Key.themeAccent.name) }
+    }
 
     private let defaults: UserDefaults
 
@@ -86,5 +110,8 @@ final class WatchPreferences: ObservableObject {
         replyNotificationsEnabled = defaults.object(forKey: Key.replyNotificationsEnabled.name) as? Bool ?? true
         notificationPreview = defaults.object(forKey: Key.notificationPreview.name) as? Bool ?? true
         thinkingLevel = defaults.string(forKey: Key.thinkingLevel.name).flatMap(ThinkingLevel.init(rawValue:)) ?? .off
+        showThinkingSummary = defaults.bool(forKey: Key.showThinkingSummary.name)
+        directModel = defaults.string(forKey: Key.directModel.name)
+        themeAccent = defaults.string(forKey: Key.themeAccent.name).flatMap(ThemeAccent.init(rawValue:)) ?? .crimson
     }
 }

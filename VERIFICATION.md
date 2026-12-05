@@ -1,5 +1,15 @@
 # Verification record
 
+## v2.5.1 · 2026-12-06
+
+- Xcode 26.3 built the unsigned Release for generic watchOS hardware.
+- watchOS 26.2 Simulator, Apple Watch Series 11 (42 mm), ran 32 XCTest cases. Coverage includes theme and preferences, streamed snapshots and typewriter rendering, photo history serialization, Bridge URL validation, diagnostics, notifications, and text attachment parsing, storage, forwarding payload, and UTF-8 sharing representation.
+- Simulator UI checks showed rich text, the small-screen composer, saving a received attachment, and the system share sheet displaying the synthetic filename.
+- The Bridge passed 45 local tests. Synthetic HTTP/SSE upstreams and a fake Gateway SDK covered HTTP and Gateway chat, TokenFlux-compatible and DeepSeek routing, canonical model IDs, image eligibility and JPEG forwarding, text attachments, authentication, and job persistence.
+- Physical-device installation, live upstreams, and real Windows or systemd deployment remain unverified.
+
+## v2.5.0
+
 Verification date: 2026-11-29
 
 ## Public-source audit

@@ -1,30 +1,72 @@
 import SwiftUI
+import CoreTransferable
+import UniformTypeIdentifiers
+import PhotosUI
+import ImageIO
+
+private func modelDisplayName(_ id: String) -> String {
+    switch id {
+    case "deepseek-flash": return "DeepSeek Flash"
+    case "deepseek-v4-pro": return "DeepSeek V4 Pro"
+    case "codex-auto-review": return "Codex Auto Review"
+    default:
+        if id.hasPrefix("gpt-") {
+            return "GPT-" + id.dropFirst(4).split(separator: "-").enumerated().map { index, part in
+                index == 0 ? String(part) : part.capitalized
+            }.joined(separator: " ")
+        }
+        return id
+    }
+}
+
+private extension ThemeAccent {
+    var color: Color {
+        switch self {
+        case .crimson: return Color(red: 1, green: 0.45, blue: 0.49)
+        case .jade: return Color(red: 0.37, green: 0.86, blue: 0.68)
+        case .ice: return Color(red: 0.48, green: 0.76, blue: 1)
+        case .violet: return Color(red: 0.76, green: 0.64, blue: 1)
+        case .amber: return Color(red: 1, green: 0.76, blue: 0.39)
+        }
+    }
+
+    var surface: Color { color.opacity(0.12) }
+}
 
 struct ChatView: View {
     @ObservedObject var viewModel: ChatViewModel
+    @ObservedObject private var preferences: WatchPreferences
     @State private var selectedPage = 1
+
+    init(viewModel: ChatViewModel) {
+        self.viewModel = viewModel
+        self.preferences = viewModel.preferences
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
             TabView(selection: $selectedPage) {
-                HistoryPage(viewModel: viewModel, selectedPage: $selectedPage)
+                HistoryPage(viewModel: viewModel, preferences: preferences, selectedPage: $selectedPage)
                     .tag(0)
 
-                ChatPage(viewModel: viewModel, preferences: viewModel.preferences)
+                ChatPage(viewModel: viewModel, preferences: viewModel.preferences, live: viewModel.live)
                     .tag(1)
             }
             .tabViewStyle(.page)
         }
+        .tint(preferences.themeAccent.color)
     }
 }
 
 private struct ChatPage: View {
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject var preferences: WatchPreferences
+    @ObservedObject var live: LiveChat
     @State private var isComposerPresented = false
     @State private var selectedError: AppRequestError?
+    @State private var selectedThinkingSummary: String?
 
     private let bottomID = "chat-bottom"
 
@@ -36,7 +78,7 @@ private struct ChatPage: View {
             Color.black.ignoresSafeArea()
 
             ScrollViewReader { proxy in
-                VStack(spacing: 4) {
+                VStack(spacing: 6) {
                     if viewModel.serverMode == .legacy {
                         Text("Legacy Server Mode")
                             .font(.system(size: 9, weight: .semibold))
@@ -46,9 +88,9 @@ private struct ChatPage: View {
                     }
 
                     ScrollView {
-                        LazyVStack(spacing: 5) {
+                        LazyVStack(spacing: 9) {
                             if messages.isEmpty {
-                                EmptyConversationView()
+                                EmptyConversationView(accent: preferences.themeAccent)
                             }
 
                             ForEach(messages) { message in
@@ -60,8 +102,9 @@ private struct ChatPage: View {
                                     replyDisplay: preferences.replyDisplay,
                                     typingSpeed: preferences.typingSpeed,
                                     textSize: preferences.chatTextSize,
+                                    accent: preferences.themeAccent,
                                     error: requestError,
-                                    canRetry: requestError?.isRetryable ?? true,
+                                    canRetry: !viewModel.isSending && (requestError?.isRetryable ?? true),
                                     onRetry: {
                                         viewModel.retry(messageID: message.id)
                                     },
@@ -69,6 +112,7 @@ private struct ChatPage: View {
                                         selectedError = viewModel.diagnosticError(for: message)
                                     }
                                 )
+                                .equatable()
                                 .id(message.id)
                                 .onAppear {
                                     if hasNewReply { viewModel.replyRevealDidStart(message.id) }
@@ -78,33 +122,41 @@ private struct ChatPage: View {
                                 }
                             }
 
-                            if viewModel.isSending && !showsLiveReply {
-                                HStack(spacing: 5) {
-                                    ProgressView()
-                                        .tint(Color(red: 0.58, green: 0.08, blue: 0.10))
-                                    Text("两仪式正在回复…")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    Spacer(minLength: 0)
+                            if viewModel.isSending,
+                               viewModel.pendingRequest?.conversationID == viewModel.activeConversationID {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Label(
+                                        live.progress.title(direct: viewModel.pendingRequest?.directModel != nil),
+                                        systemImage: live.progress == .reconnecting ? "arrow.clockwise" : "waveform"
+                                    )
+                                    .foregroundStyle(.secondary)
+                                    if preferences.showThinkingSummary, let preview = live.thinkingPreview {
+                                        Button {
+                                            selectedThinkingSummary = preview
+                                        } label: {
+                                            Label("思考摘要", systemImage: "text.bubble")
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
-                                .padding(.horizontal, 5)
+                                .font(.caption2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
                             }
 
                             Color.clear.frame(height: 1).id(bottomID)
                         }
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, 3)
                     }
 
                     Button {
                         isComposerPresented = true
                     } label: {
-                        Label("输入 / 语音", systemImage: "mic.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40)
-                            .background(
-                                Color(red: 0.48, green: 0.05, blue: 0.08),
-                                in: RoundedRectangle(cornerRadius: 10)
-                            )
+                        Label("发消息", systemImage: "mic.fill")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(preferences.themeAccent.color, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .disabled(viewModel.isSending)
@@ -113,13 +165,31 @@ private struct ChatPage: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .sheet(isPresented: $isComposerPresented) {
-                    ComposerView { text in
+                    ComposerView(accent: preferences.themeAccent) { text, requestAttachment, photo in
                         isComposerPresented = false
-                        viewModel.send(text)
+                        if requestAttachment {
+                            viewModel.send(text + "\n\n" + WatchAttachment.requestFormat, useOpenClaw: true, photo: photo)
+                        } else {
+                            viewModel.send(text, photo: photo)
+                        }
                     }
                 }
                 .sheet(item: $selectedError) { error in
                     ErrorDetailView(error: error)
+                }
+                .sheet(isPresented: Binding(
+                    get: { selectedThinkingSummary != nil },
+                    set: { if !$0 { selectedThinkingSummary = nil } }
+                )) {
+                    NavigationStack {
+                        ScrollView {
+                            Text(verbatim: selectedThinkingSummary ?? "")
+                                .font(.caption)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal)
+                        }
+                        .navigationTitle("思考摘要")
+                    }
                 }
                 .onAppear { scrollToBottom(proxy, animated: false) }
                 .onChange(of: messages.count) { _ in
@@ -145,6 +215,7 @@ private struct ChatPage: View {
 
 private struct HistoryPage: View {
     @ObservedObject var viewModel: ChatViewModel
+    @ObservedObject var preferences: WatchPreferences
     @Binding var selectedPage: Int
     @State private var pendingDeletion: Conversation?
 
@@ -155,8 +226,8 @@ private struct HistoryPage: View {
                     viewModel.newConversation()
                     selectedPage = 1
                 } label: {
-                    Label("New Chat", systemImage: "square.and.pencil")
-                        .foregroundStyle(Color(red: 0.82, green: 0.18, blue: 0.22))
+                    Label("新对话", systemImage: "square.and.pencil")
+                        .foregroundStyle(preferences.themeAccent.color)
                 }
                 .disabled(viewModel.isSending)
 
@@ -166,39 +237,44 @@ private struct HistoryPage: View {
                     Label("设置", systemImage: "gearshape")
                 }
 
+                NavigationLink {
+                    WatchAttachmentsView(canSend: !viewModel.isSending) { message in
+                        viewModel.send(message, useOpenClaw: true)
+                        selectedPage = 1
+                    }
+                } label: {
+                    Label("附件", systemImage: "paperclip")
+                }
+
                 Section("聊天历史") {
                     ForEach(viewModel.conversations) { conversation in
-                        HStack(spacing: 5) {
+                        HStack(spacing: 6) {
                             Button {
                                 viewModel.selectConversation(conversation.id)
                                 selectedPage = 1
                             } label: {
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 3) {
                                         if conversation.id == viewModel.activeConversationID {
                                             Circle()
-                                                .fill(Color(red: 0.75, green: 0.12, blue: 0.16))
-                                                .frame(width: 5, height: 5)
+                                                .fill(preferences.themeAccent.color)
+                                                .frame(width: 6, height: 6)
                                         }
                                         Text(conversation.title)
-                                            .font(.caption.weight(.semibold))
+                                            .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(.white)
-                                            .lineLimit(1)
-
-                                        Spacer(minLength: 2)
-
-                                        Text(formatted(conversation.updatedAt))
-                                            .font(.system(size: 9))
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                            .lineLimit(2)
                                     }
 
                                     Text(preview(for: conversation))
-                                        .font(.system(size: 9))
+                                        .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
+                                    Text(formatted(conversation.updatedAt))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             }
                             .buttonStyle(.plain)
 
@@ -206,7 +282,9 @@ private struct HistoryPage: View {
                                 pendingDeletion = conversation
                             } label: {
                                 Image(systemName: "trash")
-                                    .font(.caption)
+                                    .font(.body)
+                                    .frame(minWidth: 36, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .disabled(viewModel.isSending)
@@ -250,10 +328,28 @@ private struct WatchSettingsView: View {
     let viewModel: ChatViewModel
     @ObservedObject var preferences: WatchPreferences
     @EnvironmentObject private var notificationManager: NotificationManager
-    @State private var thinkingLevels: [ThinkingLevel]?
+    @State private var health: BridgeHealth?
 
     var body: some View {
         List {
+            Section("外观") {
+                NavigationLink {
+                    ThemePickerView(preferences: preferences)
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(preferences.themeAccent.color)
+                            .frame(width: 22, height: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("主题颜色")
+                            Text(preferences.themeAccent.title)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                }
+            }
             Section("聊天") {
                 Picker("回复显示", selection: $preferences.replyDisplay) {
                     ForEach(ReplyDisplay.allCases, id: \.self) { mode in
@@ -274,7 +370,20 @@ private struct WatchSettingsView: View {
                 }
             }
             Section {
-                if let thinkingLevels, thinkingLevels.count > 1 {
+                let models = health?.supportedDirectModels ?? []
+                if !models.isEmpty || preferences.directModel != nil {
+                    Picker("回复模型", selection: $preferences.directModel) {
+                        Text("OpenClaw").tag(Optional<String>.none)
+                        ForEach(models, id: \.self) { model in
+                            Text(verbatim: modelDisplayName(model)).tag(Optional(model))
+                        }
+                        if let saved = preferences.directModel, !models.contains(saved) {
+                            Text("\(modelDisplayName(saved))（不可用）").tag(Optional(saved))
+                        }
+                    }
+                }
+                if preferences.directModel == nil, let thinkingLevels = health?.supportedThinkingLevels,
+                   thinkingLevels.count > 1 {
                     Picker("思考强度", selection: Binding(
                         get: { thinkingLevels.contains(preferences.thinkingLevel) ? preferences.thinkingLevel : .off },
                         set: { preferences.thinkingLevel = $0 }
@@ -283,13 +392,14 @@ private struct WatchSettingsView: View {
                             Text(level.title).tag(level)
                         }
                     }
-                } else {
-                    LabeledContent("思考强度", value: thinkingLevels == nil ? "检查中…" : "当前不可用")
+                } else if preferences.directModel == nil {
+                    LabeledContent("思考强度", value: health == nil ? "等待连接" : "当前不可用")
                 }
+                Toggle("显示思考摘要", isOn: $preferences.showThinkingSummary)
             } header: {
                 Text("模型")
             } footer: {
-                Text("档位用于新请求。开启思考后，正文可能接近生成完成才出现。")
+                Text("摘要取决于当前模型是否提供。")
             }
             Section("通知") {
                 Toggle("回复完成提醒", isOn: $preferences.replyNotificationsEnabled)
@@ -298,6 +408,11 @@ private struct WatchSettingsView: View {
                 }
             }
             Section("诊断与关于") {
+                NavigationLink {
+                    BridgePairingView()
+                } label: {
+                    Label("Bridge 配对", systemImage: "key")
+                }
                 NavigationLink {
                     StartupDiagnosticsView()
                 } label: {
@@ -313,7 +428,7 @@ private struct WatchSettingsView: View {
         }
         .navigationTitle("设置")
         .task {
-            thinkingLevels = (try? await viewModel.fetchThinkingLevels()) ?? []
+            health = try? await viewModel.bridgeHealth(refresh: true)
         }
         .onChange(of: preferences.replyNotificationsEnabled) { enabled in
             if enabled {
@@ -323,18 +438,120 @@ private struct WatchSettingsView: View {
     }
 }
 
-private struct MessageRow: View {
+private struct BridgePairingView: View {
+    @State private var baseURL: String
+    @State private var token = ""
+    @State private var saveFailed = false
+    @Environment(\.dismiss) private var dismiss
+
+    init() {
+        _baseURL = State(initialValue: AppConfiguration.storedBridgeBaseURLString ?? "")
+    }
+
+    var body: some View {
+        List {
+            Section("Bridge 地址") {
+                TextField("https://bridge.example.com", text: $baseURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            Section {
+                SecureField("Bridge Token", text: $token)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("保存") {
+                    saveFailed = !AppConfiguration.saveBridgeConfiguration(baseURL: baseURL, token: token)
+                    if !saveFailed {
+                        token = ""
+                        dismiss()
+                    }
+                }
+                .disabled(!AppConfiguration.canSaveBridgeURL(baseURL)
+                    || !AppConfiguration.canSaveBridgeToken(token))
+            } footer: {
+                Text(saveFailed
+                    ? "配置未保存。请检查地址并重试。"
+                    : "地址保存在本机；Token 存入钥匙串。请输入你自己的 Bridge 配置。")
+            }
+        }
+        .navigationTitle("Bridge 配对")
+    }
+}
+
+private struct ThemePickerView: View {
+    @ObservedObject var preferences: WatchPreferences
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 9) {
+                    Label("两仪式", systemImage: "bubble.left.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(preferences.themeAccent.color)
+                    Text("今天想聊些什么？")
+                        .font(.body)
+                    Label("发消息", systemImage: "mic.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .background(preferences.themeAccent.color, in: Capsule())
+                }
+                .padding(.vertical, 6)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("主题预览，\(preferences.themeAccent.title)")
+            }
+            .listRowBackground(preferences.themeAccent.surface)
+
+            Section("主题颜色") {
+                ForEach(ThemeAccent.allCases, id: \.self) { accent in
+                    Button {
+                        preferences.themeAccent = accent
+                    } label: {
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(accent.color)
+                                .frame(width: 26, height: 26)
+                            Text(accent.title)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 4)
+                            if preferences.themeAccent == accent {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(accent.color)
+                            }
+                        }
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(preferences.themeAccent == accent ? .isSelected : [])
+                }
+            }
+        }
+        .navigationTitle("主题")
+        .tint(preferences.themeAccent.color)
+    }
+}
+
+private struct MessageRow: View, Equatable {
     let message: Message
     let startsTyping: Bool
     let replyDisplay: ReplyDisplay
     let typingSpeed: TypingSpeed
     let textSize: ChatTextSize
+    let accent: ThemeAccent
     let error: AppRequestError?
     let canRetry: Bool
     let onRetry: () -> Void
     let onShowDetails: () -> Void
     @ScaledMetric(relativeTo: .body) private var largerSize = 20.0
     @ScaledMetric(relativeTo: .body) private var largestSize = 23.0
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message && lhs.startsTyping == rhs.startsTyping &&
+            lhs.replyDisplay == rhs.replyDisplay && lhs.typingSpeed == rhs.typingSpeed &&
+            lhs.textSize == rhs.textSize && lhs.accent == rhs.accent &&
+            lhs.error == rhs.error && lhs.canRetry == rhs.canRetry
+    }
 
     private var messageFont: Font {
         switch textSize {
@@ -345,16 +562,35 @@ private struct MessageRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(message.role == .user ? "你" : "两仪式")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(message.role == .user ? Color.gray : Color(red: 0.82, green: 0.18, blue: 0.22))
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(message.role == .user ? "你" : "两仪式")
+                    .foregroundStyle(message.role == .user ? Color.secondary : accent.color)
+                Spacer(minLength: 4)
+                if message.role == .assistant && !startsTyping {
+                    ShareLink(item: ReplyFile(text: message.text), preview: SharePreview("回复.txt")) {
+                        Image(systemName: "square.and.arrow.up")
+                            .frame(minWidth: 40, minHeight: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("分享文本文件")
+                }
+            }
+            .font(.caption2.weight(.semibold))
+
+            if let photo = message.photo {
+                ChatPhotoPreview(data: photo)
+            }
 
             Group {
                 if replyDisplay == .typewriter && message.role == .assistant {
                     MessageText(text: message.text, startsTyping: startsTyping, speed: typingSpeed)
+                } else if message.role == .assistant && !startsTyping {
+                    FormattedReply(text: message.text)
                 } else {
-                    Text(message.text)
+                    Text(verbatim: message.text)
                 }
             }
                 .font(messageFont)
@@ -363,23 +599,14 @@ private struct MessageRow: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            if message.role == .user && message.deliveryState == .sending {
-                HStack(spacing: 4) {
-                    ProgressView()
-                        .tint(Color(red: 0.72, green: 0.14, blue: 0.18))
-                        .scaleEffect(0.7)
-                    Text("发送中")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            } else if message.role == .user && message.deliveryState == .failed {
+            if message.role == .user && message.deliveryState == .failed {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("⚠️ \(error?.title ?? "请求失败")")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Color(red: 0.96, green: 0.42, blue: 0.44))
 
                     Text(error?.userMessage ?? "请求未能完成，可以查看详情")
-                        .font(.system(size: 9))
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
@@ -403,51 +630,193 @@ private struct MessageRow: View {
                 }
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(message.role == .user ? Color(white: 0.13) : Color(red: 0.16, green: 0.035, blue: 0.045))
-        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .background(message.role == .user ? Color(white: 0.14) : accent.surface,
+                    in: RoundedRectangle(cornerRadius: 15))
+    }
+}
+
+private struct ReplyFile: Transferable {
+    let text: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .plainText) { reply in
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent("回复.txt")
+            try Data(reply.text.utf8).write(to: file, options: .atomic)
+            return SentTransferredFile(file)
+        }
+    }
+}
+
+private struct FormattedReply: View {
+    let text: String
+    @State private var blocks: [ReplyBlock]?
+
+    var body: some View {
+        Group {
+            if let blocks {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(blocks.indices, id: \.self) { index in
+                        switch blocks[index] {
+                        case .paragraph(let value):
+                            Text(value)
+                        case .code(let language, let code):
+                            VStack(alignment: .leading, spacing: 4) {
+                                if !language.isEmpty {
+                                    Text(verbatim: language)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(verbatim: code)
+                                    .font(.system(.caption, design: .monospaced))
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(6)
+                            .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 7))
+                        case .formula(let value):
+                            FormulaView(source: value)
+                        case .attachment(let attachment):
+                            ReceivedAttachmentView(attachment: attachment)
+                        }
+                    }
+                }
+            } else {
+                Text(verbatim: text)
+            }
+        }
+        .task(id: text) {
+            let result = await ReplyBlock.parse(text)
+            if !Task.isCancelled { blocks = result }
+        }
+    }
+}
+
+enum ReplyBlock: Equatable {
+    case paragraph(AttributedString)
+    case code(language: String, text: String)
+    case formula(String)
+    case attachment(WatchAttachment)
+
+    nonisolated static func parse(_ text: String) async -> [Self] {
+        let pattern = #"(?ms)^ {0,3}(\x60{3,}|~{3,})[ \t]*([^\r\n]*)\r?\n(.*?)\r?\n[ \t]*\1[ \t]*(?=\r?$)|\\\[(.*?)\\\]|\$\$(.*?)\$\$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [paragraph(text)] }
+        var blocks: [Self] = []
+        var start = text.startIndex
+        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        for match in matches {
+            guard let whole = Range(match.range, in: text) else { continue }
+            let preceding = String(text[start..<whole.lowerBound])
+            if !preceding.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                blocks.append(paragraph(preceding))
+            }
+            if let codeRange = Range(match.range(at: 3), in: text),
+               let languageRange = Range(match.range(at: 2), in: text) {
+                let info = text[languageRange].trimmingCharacters(in: .whitespaces)
+                let content = String(text[codeRange])
+                if info.hasPrefix("file:"),
+                   let attachment = try? WatchAttachment(name: String(info.dropFirst(5)), text: content) {
+                    blocks.append(.attachment(attachment))
+                } else {
+                    blocks.append(.code(language: String(info.prefix(28)), text: content))
+                }
+            } else if let formulaRange = Range(match.range(at: 4), in: text) ?? Range(match.range(at: 5), in: text) {
+                blocks.append(.formula(String(text[formulaRange]).trimmingCharacters(in: .whitespacesAndNewlines)))
+            }
+            start = whole.upperBound
+        }
+        let remainder = String(text[start...])
+        if blocks.isEmpty || !remainder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            blocks.append(paragraph(remainder))
+        }
+        return blocks
+    }
+
+    nonisolated private static func paragraph(_ raw: String) -> Self {
+        let text = raw.trimmingCharacters(in: .newlines)
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return .paragraph((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text))
+    }
+}
+
+private struct FormulaView: View {
+    let source: String
+
+    var body: some View {
+        Group {
+            if let parts = source.wholeMatch(of: #/\\frac\{([^{}]+)\}\{([^{}]+)\}/#) {
+                VStack(spacing: 2) {
+                    Text(verbatim: Self.symbols(String(parts.1)))
+                    Divider()
+                    Text(verbatim: Self.symbols(String(parts.2)))
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(verbatim: Self.symbols(source))
+            }
+        }
+        .font(.system(.body, design: .serif))
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 3)
+    }
+
+    private static func symbols(_ source: String) -> String {
+        let commands = [
+            "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "theta": "θ",
+            "lambda": "λ", "mu": "μ", "pi": "π", "sigma": "σ", "omega": "ω",
+            "times": "×", "cdot": "·", "pm": "±", "infty": "∞",
+            "leq": "≤", "geq": "≥", "neq": "≠", "to": "→", "sum": "∑", "int": "∫"
+        ]
+        let matches = source.matches(of: #/\\([A-Za-z]+)/#)
+        var result = source
+        for match in matches.reversed() {
+            if let symbol = commands[String(match.1)] {
+                result.replaceSubrange(match.range, with: symbol)
+            }
+        }
+        return result
+            .replacingOccurrences(of: "^2", with: "²")
+            .replacingOccurrences(of: "^3", with: "³")
     }
 }
 
 private struct MessageText: View {
-    private struct Update: Equatable {
-        let text: String
-        let speed: TypingSpeed
-    }
-
     let text: String
     let speed: TypingSpeed
+    let startsTyping: Bool
     @State private var reveal: ReplyTextReveal
-    @State private var lastCharacterAt = ContinuousClock.now
 
     init(text: String, startsTyping: Bool, speed: TypingSpeed) {
         self.text = text
         self.speed = speed
+        self.startsTyping = startsTyping
         _reveal = State(initialValue: ReplyTextReveal(text: text, isLive: startsTyping))
     }
 
     var body: some View {
-        Text(reveal.visibleText)
-            .task(id: Update(text: text, speed: speed)) { await revealCharacters() }
-    }
-
-    private func revealCharacters() async {
-        guard !Task.isCancelled else { return }
-        reveal.updateTarget(text)
-        let clock = ContinuousClock()
-        while reveal.hasPendingCharacters {
-            // A new snapshot can restart this task while a character is waiting.
-            let deadline = lastCharacterAt + reveal.characterInterval(for: speed)
-            do {
-                try await clock.sleep(until: deadline)
-                try Task.checkCancellation()
-            } catch {
-                return
+        Group {
+            if !startsTyping && !reveal.hasPendingCharacters && reveal.visibleText == text {
+                FormattedReply(text: text)
+            } else {
+                Text(verbatim: reveal.visibleText)
             }
-            reveal.advance()
-            lastCharacterAt = clock.now
+        }
+        .onChange(of: text) { reveal.updateTarget($0) }
+        .task(id: reveal.hasPendingCharacters) {
+            while reveal.hasPendingCharacters {
+                do {
+                    try await ContinuousClock().sleep(for: reveal.characterInterval(for: speed))
+                    try Task.checkCancellation()
+                } catch {
+                    return
+                }
+                reveal.advanceFrame(for: speed)
+            }
         }
     }
 }
@@ -467,11 +836,10 @@ struct ReplyTextReveal {
     var hasPendingCharacters: Bool { !remaining.isEmpty }
 
     func characterInterval(for speed: TypingSpeed) -> Duration {
-        let standard: Int64 = remaining.count >= 24 ? 18 : (remaining.count >= 8 ? 28 : 40)
         switch speed {
-        case .slow: return .milliseconds(standard + 20)
-        case .standard: return .milliseconds(standard)
-        case .fast: return .milliseconds(max(17, standard - 12))
+        case .slow: return .milliseconds(85)
+        case .standard: return .milliseconds(58)
+        case .fast: return .milliseconds(45)
         }
     }
 
@@ -480,17 +848,27 @@ struct ReplyTextReveal {
             remaining = []
             return
         }
-        let characters = Array(text)
-        let sharedPrefix = zip(visibleText, characters).prefix { $0 == $1 }.count
-        if sharedPrefix < visibleText.count {
-            visibleText = String(characters.prefix(sharedPrefix))
+        var targetEnd = text.startIndex
+        var visibleEnd = visibleText.startIndex
+        while targetEnd != text.endIndex && visibleEnd != visibleText.endIndex &&
+                text[targetEnd] == visibleText[visibleEnd] {
+            text.formIndex(after: &targetEnd)
+            visibleText.formIndex(after: &visibleEnd)
         }
-        remaining = characters.dropFirst(sharedPrefix)
+        if visibleEnd != visibleText.endIndex { visibleText.removeSubrange(visibleEnd...) }
+        remaining = Array(text[targetEnd...])[...]
     }
 
     mutating func advance() {
         guard let character = remaining.popFirst() else { return }
         visibleText.append(character)
+    }
+
+    mutating func advanceFrame(for speed: TypingSpeed) {
+        let maximum = speed == .slow ? 3 : (speed == .standard ? 6 : 10)
+        let count = min(maximum, max(1, remaining.count / 16))
+        visibleText.append(contentsOf: remaining.prefix(count))
+        remaining = remaining.dropFirst(count)
     }
 }
 
@@ -600,44 +978,150 @@ private struct ErrorDetailRow: View {
 }
 
 private struct EmptyConversationView: View {
+    let accent: ThemeAccent
+
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .font(.system(size: 26, weight: .medium))
+                .foregroundStyle(accent.color)
+                .frame(width: 54, height: 54)
+                .background(accent.surface, in: Circle())
+                .accessibilityHidden(true)
             Text("両儀式")
-                .font(.headline)
-                .foregroundStyle(Color(red: 0.75, green: 0.12, blue: 0.16))
-            Text("点击下方按钮开始对话\n系统输入中可直接使用听写")
-                .font(.caption2)
+                .font(.title3.weight(.semibold))
+            Text("今天想聊些什么？")
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+    }
+}
+
+private struct ChatPhotoPreview: View {
+    let data: Data
+
+    var body: some View {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            Image(decorative: image, scale: 1)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: 120)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .accessibilityLabel("已选照片")
+        }
+    }
+}
+
+private enum ChatPhoto {
+    static func compress(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        for size in [1280, 1024, 768, 512] {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: size
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+                  let output = CFDataCreateMutable(nil, 0),
+                  let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
+            else { continue }
+            CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+            if CGImageDestinationFinalize(destination), CFDataGetLength(output) <= 512 * 1024 {
+                return output as Data
+            }
+        }
+        return nil
     }
 }
 
 private struct ComposerView: View {
-    let onSend: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
+    let accent: ThemeAccent
+    let onSend: (String, Bool, Data?) -> Void
     @State private var text = ""
+    @State private var requestAttachment = false
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var photo: Data?
+    @State private var loadingPhoto = false
+    @State private var photoError = false
+
+    private var canSend: Bool {
+        !loadingPhoto && (photo != nil || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
-            Text("输入消息")
-                .font(.headline)
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 10) {
+                    TextField("说点什么…", text: $text)
+                        .accessibilityHint("轻点后可选择 Apple Watch 系统听写")
 
-            TextField("说点什么…", text: $text)
-                .accessibilityHint("轻点后可选择 Apple Watch 系统听写")
+                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                        Label(photo == nil ? "添加照片" : "更换照片", systemImage: "photo")
+                    }
+                    if loadingPhoto {
+                        ProgressView("正在处理照片")
+                    } else if let photo {
+                        ChatPhotoPreview(data: photo)
+                        Button("移除照片", role: .destructive) {
+                            selectedPhoto = nil
+                            self.photo = nil
+                        }
+                        Text("照片需要支持视觉输入的模型")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    if photoError {
+                        Text("无法读取照片，请重新选择。")
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    }
 
-            Button("发送") {
-                onSend(text)
+                    Toggle("请求文本附件", isOn: $requestAttachment)
+                        .font(.subheadline)
+
+                    Button {
+                        onSend(text, requestAttachment, photo)
+                    } label: {
+                        Label("发送", systemImage: "arrow.up")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(canSend ? Color.black : Color.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(canSend ? accent.color : Color(white: 0.15), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                }
+                .padding(.horizontal, 4)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color(red: 0.48, green: 0.05, blue: 0.08))
-            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-            Button("取消", role: .cancel) { dismiss() }
+            .navigationTitle("输入消息")
         }
-        .padding(.horizontal, 5)
+        .tint(accent.color)
+        .task(id: selectedPhoto) {
+            guard let item = selectedPhoto else { return }
+            loadingPhoto = true
+            photoError = false
+            photo = nil
+            do {
+                let original = try await item.loadTransferable(type: Data.self)
+                try Task.checkCancellation()
+                let compressed = await Task.detached(priority: .userInitiated) {
+                    original.flatMap(ChatPhoto.compress)
+                }.value
+                try Task.checkCancellation()
+                photo = compressed
+                photoError = photo == nil
+            } catch is CancellationError {
+                return
+            } catch {
+                photoError = true
+            }
+            loadingPhoto = false
+        }
         .background(Color.black.ignoresSafeArea())
     }
 }

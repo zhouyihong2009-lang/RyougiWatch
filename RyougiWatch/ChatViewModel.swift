@@ -10,12 +10,13 @@ final class ChatViewModel: ObservableObject {
     @Published private(set) var recentErrors: [ErrorHistoryEntry]
     @Published private(set) var serverMode: ServerCompatibilityMode = .unknown
     @Published private(set) var replyToRevealID: UUID?
-    @Published private var liveReply: Message?
+    let live = LiveChat()
 
     let preferences: WatchPreferences
     private let client: OpenClawClient
     private var requestTask: Task<Void, Never>?
     private var streamTask: Task<AsyncChatJob?, Never>?
+    private var cachedHealth: (health: BridgeHealth, fetchedAt: Date)?
     private var requestErrorsByRequestID: [UUID: AppRequestError]
     private var isAppActive = true
     private var foregroundID = UUID()
@@ -37,12 +38,12 @@ final class ChatViewModel: ObservableObject {
 
     var messages: [Message] {
         let history = activeConversation?.messages ?? []
-        guard isDisplayingLiveReply, let liveReply else { return history }
+        guard isDisplayingLiveReply, let liveReply = live.reply else { return history }
         return history + [liveReply]
     }
 
     var isDisplayingLiveReply: Bool {
-        guard let pendingRequest, let liveReply else { return false }
+        guard let pendingRequest, let liveReply = live.reply else { return false }
         return pendingRequest.conversationID == activeConversationID && pendingRequest.jobID == liveReply.jobID
     }
 
@@ -75,6 +76,7 @@ final class ChatViewModel: ObservableObject {
         pendingRequest = restoredRequest
         if let restoredRequest {
             requestState = restoredRequest.state
+            if restoredRequest.jobID != nil { live.progress = .reconnecting }
             if restoredRequest.jobID != nil {
                 serverMode = .async
             }
@@ -94,8 +96,9 @@ final class ChatViewModel: ObservableObject {
         self.notificationManager = notificationManager
     }
 
-    func send(_ rawText: String) {
-        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    func send(_ rawText: String, useOpenClaw: Bool = false, photo: Data? = nil) {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = trimmed.isEmpty && photo != nil ? "请看看这张照片。" : trimmed
         guard !text.isEmpty, !isSending else { return }
         let conversationID = activeConversationID
         guard let sessionID = activeConversation?.sessionID else { return }
@@ -105,9 +108,14 @@ final class ChatViewModel: ObservableObject {
             role: .user,
             text: text,
             requestID: requestID,
-            deliveryState: .sending
+            deliveryState: .sending,
+            directModel: photo != nil ? (preferences.directModel ?? "deepseek-flash") : (useOpenClaw ? nil : preferences.directModel),
+            showThinkingSummary: preferences.showThinkingSummary,
+            thinkingLevel: preferences.thinkingLevel,
+            photo: photo
         )
         requestState = .sending
+        live.progress = .sending
         pendingRequest = PendingRequest(
             requestID: requestID,
             messageID: userMessage.id,
@@ -117,7 +125,10 @@ final class ChatViewModel: ObservableObject {
             createdAt: Date(),
             attemptCount: 1,
             state: .sending,
-            thinkingLevel: preferences.thinkingLevel
+            thinkingLevel: userMessage.thinkingLevel,
+            directModel: userMessage.directModel,
+            showThinkingSummary: userMessage.showThinkingSummary,
+            photo: photo
         )
         append(userMessage, to: conversationID)
         startPendingRequest()
@@ -141,6 +152,7 @@ final class ChatViewModel: ObservableObject {
 
         requestErrorsByRequestID.removeValue(forKey: requestID)
         requestState = .sending
+        live.progress = .sending
         setMessageDeliveryState(messageID, in: conversation.id, to: .sending)
         pendingRequest = PendingRequest(
             requestID: requestID,
@@ -152,7 +164,10 @@ final class ChatViewModel: ObservableObject {
             attemptCount: (previousPending?.attemptCount ?? 1) + 1,
             state: .sending,
             jobID: nil,
-            thinkingLevel: previousPending?.thinkingLevel ?? preferences.thinkingLevel
+            thinkingLevel: previousPending?.thinkingLevel ?? message.thinkingLevel,
+            directModel: previousPending?.directModel ?? message.directModel,
+            showThinkingSummary: previousPending?.showThinkingSummary ?? message.showThinkingSummary,
+            photo: previousPending?.photo ?? message.photo
         )
         persist()
         startPendingRequest()
@@ -221,7 +236,16 @@ final class ChatViewModel: ObservableObject {
         }
 
         do {
-            let health = try await client.health()
+            let health = try await bridgeHealth(requestID: request.requestID, refresh: request.photo != nil)
+            if request.photo != nil && !health.supportsImages {
+                throw AppRequestError.fromJobCode("PHOTO_UNSUPPORTED", requestID: request.requestID)
+            }
+            if request.photo != nil && !health.supportedImageModels.contains(request.directModel ?? "") {
+                throw AppRequestError.fromJobCode("PHOTO_MODEL_UNSUPPORTED", requestID: request.requestID)
+            }
+            if let model = request.directModel, !health.supportedDirectModels.contains(model) {
+                throw AppRequestError.fromJobCode("DIRECT_MODEL_UNAVAILABLE", requestID: request.requestID)
+            }
             if health.supportsAsyncJobs {
                 serverMode = .async
                 let thinkingLevel = request.thinkingLevel.flatMap { level in
@@ -232,7 +256,10 @@ final class ChatViewModel: ObservableObject {
                     sessionID: request.sessionID,
                     requestID: request.requestID,
                     conversationID: request.conversationID,
-                    thinkingLevel: thinkingLevel
+                    thinkingLevel: request.directModel == nil ? thinkingLevel : nil,
+                    directModel: request.directModel,
+                    showThinking: request.showThinkingSummary == true,
+                    photo: request.photo
                 )
                 guard var current = pendingRequest, current.requestID == request.requestID else { return }
                 current.jobID = job.jobID
@@ -243,9 +270,12 @@ final class ChatViewModel: ObservableObject {
                 if job.status == .completed || job.status == .failed {
                     consume(job)
                 } else {
-                    await poll(jobID: job.jobID, requestID: request.requestID)
+                    await poll(jobID: job.jobID, requestID: request.requestID, firstJob: job)
                 }
             } else {
+                if request.directModel != nil {
+                    throw AppRequestError.fromJobCode("DIRECT_MODEL_UNAVAILABLE", requestID: request.requestID)
+                }
                 serverMode = .legacy
                 await performLegacyRequest(request)
             }
@@ -265,6 +295,7 @@ final class ChatViewModel: ObservableObject {
         current.state = .receiving
         pendingRequest = current
         requestState = .receiving
+        live.progress = .dispatching
         persist()
         do {
             let reply = try await client.send(
@@ -288,23 +319,35 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
-    private func poll(jobID: UUID, requestID: UUID) async {
+    private func poll(jobID: UUID, requestID: UUID, firstJob: AsyncChatJob? = nil) async {
         if !isAppActive, inactivePollDeadline == nil {
             inactivePollDeadline = Date().addingTimeInterval(Self.inactiveObservationSeconds)
         }
         var delay: UInt64 = isAppActive ? 1_000_000_000 : 3_000_000_000
+        let clock = ContinuousClock()
+        var nextStreamAttempt = clock.now
         var subscribedForeground: UUID?
+        var initialJob = firstJob
+        var reconnectDeadline: ContinuousClock.Instant?
         while shouldContinuePolling, !Task.isCancelled {
             do {
-                let job = try await client.fetchJob(jobID, requestID: requestID)
+                let job: AsyncChatJob
+                if let initial = initialJob {
+                    job = initial
+                    initialJob = nil
+                } else {
+                    job = try await client.fetchJob(jobID, requestID: requestID)
+                }
                 guard !Task.isCancelled, pendingRequest?.requestID == requestID else { return }
+                reconnectDeadline = nil
                 switch job.status {
                 case .completed, .failed:
                     consume(job)
                     return
                 case .queued, .running:
                     updateLiveReply(job)
-                    if job.streaming == true, isAppActive, subscribedForeground != foregroundID {
+                    if job.streaming == true, isAppActive,
+                       subscribedForeground != foregroundID || clock.now >= nextStreamAttempt {
                         subscribedForeground = foregroundID
                         let terminal = await observeStream(jobID: jobID, requestID: requestID)
                         guard !Task.isCancelled, pendingRequest?.requestID == requestID else { return }
@@ -312,18 +355,32 @@ final class ChatViewModel: ObservableObject {
                             consume(terminal)
                             return
                         }
-                        continue
+                        nextStreamAttempt = clock.now + .seconds(2)
+                        if isAppActive { live.progress = .reconnecting }
+                        delay = isAppActive ? 450_000_000 : 3_000_000_000
                     }
                 }
             } catch is CancellationError {
                 return
             } catch let error as AppRequestError {
-                // A transient poll error must not convert a server-side job to
-                // failed. Record it once and retry when the app becomes active.
-                record(error)
-                return
+                if error.category == .endpointNotFound || !error.isRetryable {
+                    markPendingRequestFailed(with: error)
+                    persist()
+                    return
+                }
+                if reconnectDeadline == nil {
+                    reconnectDeadline = clock.now + .seconds(45)
+                    record(error)
+                }
+                if let reconnectDeadline, clock.now >= reconnectDeadline {
+                    markPendingRequestFailed(with: error)
+                    persist()
+                    return
+                }
+                live.progress = .reconnecting
             } catch {
-                record(AppRequestError.unknown(error, requestID: requestID))
+                markPendingRequestFailed(with: AppRequestError.unknown(error, requestID: requestID))
+                persist()
                 return
             }
             do {
@@ -357,16 +414,18 @@ final class ChatViewModel: ObservableObject {
 
     private func updateLiveReply(_ job: AsyncChatJob) {
         guard pendingRequest?.requestID == job.requestID, pendingRequest?.jobID == job.jobID else { return }
-        guard job.status == .running, let text = job.partialResult, !text.isEmpty else {
-            if liveReply != nil { liveReply = nil }
-            return
+        if live.progress != job.progress { live.progress = job.progress }
+        if pendingRequest?.showThinkingSummary == true, let preview = job.thinkingPreview,
+           preview != live.thinkingPreview {
+            live.thinkingPreview = preview
         }
-        guard liveReply?.text != text else { return }
-        liveReply = Message(
+        guard job.status == .running, let text = job.partialResult, !text.isEmpty,
+              live.reply?.text != text else { return }
+        live.reply = Message(
             id: job.jobID,
             role: .assistant,
             text: text,
-            createdAt: liveReply?.createdAt ?? Date(),
+            createdAt: live.reply?.createdAt ?? Date(),
             requestID: job.requestID,
             jobID: job.jobID
         )
@@ -382,13 +441,18 @@ final class ChatViewModel: ObservableObject {
         guard job.success else { return }
         if job.status == .failed {
             guard pendingRequest?.requestID == job.requestID else { return }
-            let status = job.errorCode == "OPENCLAW_TIMEOUT" ? 504 : 502
-            markPendingRequestFailed(with: AppRequestError.fromHTTPStatus(status, requestID: job.requestID))
+            markPendingRequestFailed(with: AppRequestError.fromJobCode(job.errorCode, requestID: job.requestID))
+            persist()
             return
         }
-        guard job.status == .completed,
-              let reply = job.result?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !reply.isEmpty else { return }
+        guard job.status == .completed else { return }
+        guard let reply = job.result?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty else {
+            if pendingRequest?.requestID == job.requestID {
+                markPendingRequestFailed(with: .emptyReply(requestID: job.requestID))
+                persist()
+            }
+            return
+        }
 
         let messageID = pendingRequest?.requestID == job.requestID ? pendingRequest?.messageID : nil
         finish(
@@ -430,7 +494,7 @@ final class ChatViewModel: ObservableObject {
         requestErrorsByRequestID.removeValue(forKey: requestID)
         if pendingRequest?.requestID == requestID {
             pendingRequest = nil
-            liveReply = nil
+            live.clear()
             streamTask?.cancel()
             requestState = .completed
         }
@@ -459,8 +523,13 @@ final class ChatViewModel: ObservableObject {
         if replyToRevealID == messageID { replyToRevealID = nil }
     }
 
-    func fetchThinkingLevels() async throws -> [ThinkingLevel] {
-        try await client.health().supportedThinkingLevels
+    func bridgeHealth(requestID: UUID = UUID(), refresh: Bool = false) async throws -> BridgeHealth {
+        if !refresh, let cachedHealth, Date().timeIntervalSince(cachedHealth.fetchedAt) < 180 {
+            return cachedHealth.health
+        }
+        let health = try await client.health(requestID: requestID)
+        cachedHealth = (health, Date())
+        return health
     }
 
     func newConversation() {
@@ -536,7 +605,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     private func markPendingRequestFailed(with error: AppRequestError) {
-        liveReply = nil
+        live.clear()
         streamTask?.cancel()
         guard var current = pendingRequest else {
             requestState = .failed
@@ -580,5 +649,17 @@ final class ChatViewModel: ObservableObject {
             recentErrors.removeLast(recentErrors.count - 20)
         }
         ErrorHistory.save(recentErrors)
+    }
+}
+
+@MainActor
+final class LiveChat: ObservableObject {
+    @Published var progress: ChatProgress = .sending
+    @Published var reply: Message?
+    @Published var thinkingPreview: String?
+
+    func clear() {
+        reply = nil
+        thinkingPreview = nil
     }
 }

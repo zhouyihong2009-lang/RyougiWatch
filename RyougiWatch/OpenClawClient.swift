@@ -1,6 +1,9 @@
 import Foundation
 
 struct OpenClawClient {
+    private struct BridgeErrorResponse: Decodable {
+        let error_code: String?
+    }
     private struct ChatRequest: Encodable {
         let message: String
         let session_id: String
@@ -19,6 +22,9 @@ struct OpenClawClient {
         let conversation_id: String
         let retry_failed: Bool
         let thinking_level: ThinkingLevel?
+        let model: String?
+        let show_thinking: Bool?
+        let photo: Data?
     }
 
     private let session: URLSession
@@ -29,14 +35,12 @@ struct OpenClawClient {
         } else {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = 60
-            configuration.timeoutIntervalForResource = 120
-            configuration.waitsForConnectivity = true
+            configuration.timeoutIntervalForResource = 650
             self.session = URLSession(configuration: configuration)
         }
     }
 
-    func health() async throws -> BridgeHealth {
-        let requestID = UUID()
+    func health(requestID: UUID = UUID()) async throws -> BridgeHealth {
         guard let url = AppConfiguration.endpointURL(path: "health") else {
             throw AppRequestError.notConfigured(requestID: requestID)
         }
@@ -62,9 +66,13 @@ struct OpenClawClient {
         sessionID: String,
         requestID: UUID,
         conversationID: UUID,
-        thinkingLevel: ThinkingLevel? = nil
+        thinkingLevel: ThinkingLevel? = nil,
+        directModel: String? = nil,
+        showThinking: Bool = false,
+        photo: Data? = nil
     ) async throws -> AsyncChatJob {
         var request = try authenticatedRequest(path: "v1/chat/jobs", method: "POST", requestID: requestID)
+        request.timeoutInterval = 15
         do {
             request.httpBody = try JSONEncoder().encode(
                 AsyncChatRequest(
@@ -73,7 +81,10 @@ struct OpenClawClient {
                     request_id: requestID.uuidString.lowercased(),
                     conversation_id: conversationID.uuidString.lowercased(),
                     retry_failed: true,
-                    thinking_level: thinkingLevel
+                    thinking_level: thinkingLevel,
+                    model: directModel,
+                    show_thinking: showThinking ? true : nil,
+                    photo: photo
                 )
             )
         } catch {
@@ -103,7 +114,7 @@ struct OpenClawClient {
             requestID: requestID
         )
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.timeoutInterval = 18
+        request.timeoutInterval = 30
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse,
               http.statusCode == 200,
@@ -134,7 +145,7 @@ struct OpenClawClient {
 
     func send(message: String, sessionID: String, requestID: UUID) async throws -> String {
         var request = try authenticatedRequest(path: "chat", method: "POST", requestID: requestID)
-        request.timeoutInterval = 60
+        request.timeoutInterval = 150
         do {
             request.httpBody = try JSONEncoder().encode(
                 ChatRequest(
@@ -194,6 +205,10 @@ struct OpenClawClient {
             throw AppRequestError.invalidHTTPResponse(requestID: requestID)
         }
         guard (200...299).contains(http.statusCode) else {
+            if let failure = try? JSONDecoder().decode(BridgeErrorResponse.self, from: data),
+               let code = failure.error_code {
+                throw AppRequestError.fromJobCode(code, requestID: requestID, httpStatus: http.statusCode)
+            }
             throw AppRequestError.fromHTTPStatus(http.statusCode, requestID: requestID)
         }
         do {

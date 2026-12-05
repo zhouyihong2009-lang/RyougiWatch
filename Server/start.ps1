@@ -1,4 +1,8 @@
 $ErrorActionPreference = 'Stop'
-Set-Location -LiteralPath $PSScriptRoot
-python server.py
-
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    python -B server.py @args
+    exit $LASTEXITCODE
+} finally {
+    Pop-Location
+}

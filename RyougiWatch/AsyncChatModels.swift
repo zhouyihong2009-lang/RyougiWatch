@@ -31,6 +31,22 @@ enum AsyncJobStatus: String, Codable, Equatable {
     }
 }
 
+enum ChatProgress: String, Equatable {
+    case sending, queued, dispatching, delivered, thinking, replying, reconnecting
+
+    func title(direct: Bool) -> String {
+        switch self {
+        case .sending: return "正在发送"
+        case .queued: return "Bridge 已接收 · 排队中"
+        case .dispatching: return direct ? "正在连接模型" : "正在连接 OpenClaw"
+        case .delivered: return direct ? "模型服务已接收" : "已送达 OpenClaw"
+        case .thinking: return "思考中"
+        case .replying: return "正在回复"
+        case .reconnecting: return "正在恢复连接"
+        }
+    }
+}
+
 struct AsyncChatJob: Codable, Equatable {
     let success: Bool
     let jobID: UUID
@@ -42,6 +58,14 @@ struct AsyncChatJob: Codable, Equatable {
     let partialResult: String?
     let errorCode: String?
     let completedAt: Double?
+    private let phase: String?
+    let thinkingPreview: String?
+
+    var progress: ChatProgress {
+        if partialResult?.isEmpty == false { return .replying }
+        return phase.flatMap(ChatProgress.init(rawValue:))
+            ?? (status == .queued ? .queued : .dispatching)
+    }
 
     private enum CodingKeys: String, CodingKey {
         case success
@@ -54,6 +78,8 @@ struct AsyncChatJob: Codable, Equatable {
         case partialResult = "partial_result"
         case errorCode = "error_code"
         case completedAt = "completed_at"
+        case phase
+        case thinkingPreview = "thinking_preview"
     }
 }
 
@@ -63,19 +89,30 @@ struct BridgeHealth: Decodable, Equatable {
     let mode: String
     let capabilities: [String]?
     private let thinkingLevels: [String]?
+    private let directModels: [String]?
+    private let imageModels: [String]?
 
     private enum CodingKeys: String, CodingKey {
         case success, status, mode, capabilities
         case thinkingLevels = "thinking_levels"
+        case directModels = "direct_models"
+        case imageModels = "image_models"
     }
 
     var supportsAsyncJobs: Bool {
         capabilities?.contains("async_chat_jobs") == true
     }
 
+    var supportsImages: Bool {
+        supportsAsyncJobs && capabilities?.contains("image_attachments") == true
+    }
+
     var supportedThinkingLevels: [ThinkingLevel] {
         (thinkingLevels ?? []).compactMap(ThinkingLevel.init(rawValue:))
     }
+
+    var supportedDirectModels: [String] { directModels ?? [] }
+    var supportedImageModels: [String] { imageModels ?? [] }
 }
 
 struct DeepDiagnosticsResponse: Decodable, Equatable {

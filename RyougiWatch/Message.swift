@@ -193,6 +193,48 @@ struct AppRequestError: Error, Identifiable, Equatable {
         )
     }
 
+    static func fromJobCode(_ code: String?, requestID: UUID, httpStatus: Int? = nil) -> AppRequestError {
+        let code = code.flatMap { upstreamDescriptor(for: $0) != nil ? $0 : nil } ?? "OPENCLAW_UNAVAILABLE"
+        let category: AppRequestErrorCategory
+        let stage: AppRequestErrorStage
+        switch code {
+        case "OPENCLAW_TIMEOUT", "DIRECT_TIMEOUT":
+            category = .timeout
+            stage = .openClaw
+        case "DIRECT_MODEL_UNAVAILABLE", "DIRECT_NOT_CONFIGURED", "DIRECT_AUTH", "DIRECT_AUTH_FAILED":
+            category = .notConfigured
+            stage = .openClaw
+        case "DIRECT_RATE_LIMITED", "UPSTREAM_RATE_LIMITED":
+            category = .rateLimited
+            stage = .openClaw
+        case "DIRECT_BAD_RESPONSE", "DIRECT_INVALID_RESPONSE", "OPENCLAW_BAD_RESPONSE":
+            category = .invalidResponse
+            stage = .openClaw
+        case "DIRECT_REDIRECT_BLOCKED":
+            category = .secureConnection
+            stage = .openClaw
+        case "DIRECT_EMPTY_REPLY":
+            category = .emptyReply
+            stage = .openClaw
+        case "INVALID_MODEL", "DIRECT_UPSTREAM_REJECTED":
+            category = .bridgeRejected
+            stage = .openClaw
+        case "INVALID_SHOW_THINKING", "PHOTO_UNSUPPORTED", "PHOTO_MODEL_UNSUPPORTED", "INVALID_PHOTO":
+            category = .bridgeRejected
+            stage = .bridgeRequest
+        case "QUEUE_FULL":
+            category = .rateLimited
+            stage = .bridgeRequest
+        default:
+            category = .upstreamUnavailable
+            stage = .openClaw
+        }
+        return make(
+            category: category, technicalCode: code, httpStatus: httpStatus,
+            stage: stage, requestID: requestID, timestamp: Date()
+        )
+    }
+
     static func invalidHTTPResponse(requestID: UUID, timestamp: Date = Date()) -> AppRequestError {
         make(
             category: .invalidResponse,
@@ -298,7 +340,7 @@ struct AppRequestError: Error, Identifiable, Equatable {
         requestID: UUID,
         timestamp: Date
     ) -> AppRequestError {
-        let descriptor = descriptor(for: category)
+        let descriptor = upstreamDescriptor(for: technicalCode) ?? descriptor(for: category)
         let sanitizedCode = sanitizeTechnicalCode(technicalCode)
         return AppRequestError(
             category: category,
@@ -311,6 +353,47 @@ struct AppRequestError: Error, Identifiable, Equatable {
             timestamp: timestamp,
             isRetryable: descriptor.isRetryable
         )
+    }
+
+    private static func upstreamDescriptor(
+        for code: String
+    ) -> (title: String, message: String, isRetryable: Bool)? {
+        switch code {
+        case "HTTP_504", "OPENCLAW_TIMEOUT":
+            return ("OpenClaw 回复超时", "Bridge 已接收消息，但 OpenClaw 未在时限内完成。", true)
+        case "OPENCLAW_UNAVAILABLE":
+            return ("OpenClaw 未完成请求", "请检查 Bridge 的 Gateway 服务和模型连接，再重试。", true)
+        case "DIRECT_TIMEOUT":
+            return ("中转模型回复超时", "Bridge 未能在时限内收到完整回复。", true)
+        case "DIRECT_MODEL_UNAVAILABLE", "DIRECT_NOT_CONFIGURED":
+            return ("中转模型不可用", "请在设置中重新选择模型，或切回 OpenClaw。", false)
+        case "DIRECT_AUTH", "DIRECT_AUTH_FAILED":
+            return ("中转 API 认证失败", "请检查 Bridge 上配置的中转 API Key。", false)
+        case "DIRECT_RATE_LIMITED", "UPSTREAM_RATE_LIMITED":
+            return ("中转站限流", "稍候重试，或切换到其他模型。", true)
+        case "DIRECT_BAD_RESPONSE", "DIRECT_INVALID_RESPONSE", "OPENCLAW_BAD_RESPONSE":
+            return ("上游响应格式异常", "Bridge 无法读取模型返回的流式数据。", false)
+        case "DIRECT_REDIRECT_BLOCKED":
+            return ("中转站重定向", "请在 Bridge 配置中填写最终的 HTTPS 接口地址。", false)
+        case "DIRECT_EMPTY_REPLY":
+            return ("中转模型返回空回复", "上游已结束请求，但没有返回可显示的文字。", true)
+        case "DIRECT_UPSTREAM_REJECTED", "INVALID_MODEL":
+            return ("中转模型拒绝请求", "请检查模型名称、服务权限或请求大小。", false)
+        case "DIRECT_UPSTREAM_UNAVAILABLE":
+            return ("中转站暂不可用", "Bridge 无法完成与中转站的连接。", true)
+        case "INVALID_SHOW_THINKING":
+            return ("思考摘要选项无效", "请检查手表和 Bridge 的版本是否匹配。", false)
+        case "PHOTO_UNSUPPORTED":
+            return ("Bridge 暂不支持照片", "请更新 Bridge，并使用支持图片的 OpenClaw Gateway 模型后重试。", true)
+        case "PHOTO_MODEL_UNSUPPORTED":
+            return ("当前模型不支持图片", "请切换到 DeepSeek Flash 后重新发送照片。", false)
+        case "INVALID_PHOTO":
+            return ("照片无效", "请选择其他照片后重新发送。", false)
+        case "QUEUE_FULL":
+            return ("Bridge 队列已满", "已有请求正在等待，稍候可重试。", true)
+        default:
+            return nil
+        }
     }
 
     private static func sanitizeTechnicalCode(_ value: String) -> String {
@@ -433,6 +516,9 @@ struct PendingRequest: Identifiable, Codable, Equatable {
     var jobID: UUID? = nil
     var error: ErrorHistoryEntry? = nil
     var thinkingLevel: ThinkingLevel? = nil
+    var directModel: String? = nil
+    var showThinkingSummary: Bool? = nil
+    var photo: Data? = nil
 
     var id: UUID { requestID }
 }
@@ -456,6 +542,10 @@ struct Message: Identifiable, Codable, Equatable {
     let requestID: UUID?
     let jobID: UUID?
     var deliveryState: MessageDeliveryState
+    let directModel: String?
+    let showThinkingSummary: Bool?
+    let thinkingLevel: ThinkingLevel?
+    let photo: Data?
 
     init(
         id: UUID = UUID(),
@@ -464,7 +554,11 @@ struct Message: Identifiable, Codable, Equatable {
         createdAt: Date = Date(),
         requestID: UUID? = nil,
         jobID: UUID? = nil,
-        deliveryState: MessageDeliveryState = .sent
+        deliveryState: MessageDeliveryState = .sent,
+        directModel: String? = nil,
+        showThinkingSummary: Bool? = nil,
+        thinkingLevel: ThinkingLevel? = nil,
+        photo: Data? = nil
     ) {
         self.id = id
         self.role = role
@@ -473,6 +567,10 @@ struct Message: Identifiable, Codable, Equatable {
         self.requestID = requestID
         self.jobID = jobID
         self.deliveryState = deliveryState
+        self.directModel = directModel
+        self.showThinkingSummary = showThinkingSummary
+        self.thinkingLevel = thinkingLevel
+        self.photo = photo
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -483,6 +581,7 @@ struct Message: Identifiable, Codable, Equatable {
         case requestID
         case jobID
         case deliveryState
+        case directModel, showThinkingSummary, thinkingLevel, photo
     }
 
     init(from decoder: Decoder) throws {
@@ -494,6 +593,10 @@ struct Message: Identifiable, Codable, Equatable {
         requestID = try container.decodeIfPresent(UUID.self, forKey: .requestID)
         jobID = try container.decodeIfPresent(UUID.self, forKey: .jobID)
         deliveryState = try container.decodeIfPresent(MessageDeliveryState.self, forKey: .deliveryState) ?? .sent
+        directModel = try container.decodeIfPresent(String.self, forKey: .directModel)
+        showThinkingSummary = try container.decodeIfPresent(Bool.self, forKey: .showThinkingSummary)
+        thinkingLevel = try container.decodeIfPresent(ThinkingLevel.self, forKey: .thinkingLevel)
+        photo = try container.decodeIfPresent(Data.self, forKey: .photo)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -505,6 +608,10 @@ struct Message: Identifiable, Codable, Equatable {
         try container.encodeIfPresent(requestID, forKey: .requestID)
         try container.encodeIfPresent(jobID, forKey: .jobID)
         try container.encode(deliveryState, forKey: .deliveryState)
+        try container.encodeIfPresent(directModel, forKey: .directModel)
+        try container.encodeIfPresent(showThinkingSummary, forKey: .showThinkingSummary)
+        try container.encodeIfPresent(thinkingLevel, forKey: .thinkingLevel)
+        try container.encodeIfPresent(photo, forKey: .photo)
     }
 }
 

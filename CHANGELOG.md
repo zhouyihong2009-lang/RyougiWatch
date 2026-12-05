@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.5.1 - 2026-12-05
+
+- Added five persistent Watch themes and compact chat, history, and composer layouts.
+- Added photo selection, preview, send, history, and retry, with Bridge image capabilities and model checks.
+- Added friendly direct model names, hosted DeepSeek routing, and a TokenFlux-compatible direct relay.
+- Added in-app Bridge URL and Keychain token pairing so public builds do not embed a shared endpoint or credential.
+- Added block-level LaTeX rendering alongside Markdown paragraphs, inline formatting, and fenced code blocks.
+- Added a generic public direct-provider prompt example and removed private configuration, persona, signing, and user-state material from the public tree.
+- Text attachments from chat and the library, with UTF-8 export and the watchOS share sheet.
+- OpenClaw CLI deployments migrate to the Gateway or compatible HTTP chat transport.
+
 ## v2.5.0 - 2026-11-29
 
 - Added Server-Sent Events delivery for streamed Bridge jobs.

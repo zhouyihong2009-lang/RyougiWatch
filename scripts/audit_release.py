@@ -60,11 +60,7 @@ TEXT_PATTERNS = (
             r"172\.(?:1[6-9]|2\d|3[01])\.(?:\d{1,3}\.)\d{1,3})(?![\d.])"
         ),
     ),
-    ("personal macOS path", re.compile(r"(?<![\w.-])/Users/[^/\s\"']+")),
-    (
-        "personal Bundle identifier",
-        re.compile(r"\bcom\.(?:kennyzhou|yourname)(?:[.\w-]*)", re.IGNORECASE),
-    ),
+    ("personal macOS path", re.compile(r"(?<![\w.-])/(?:Users|home)/[^/\s\"']+")),
     (
         "non-empty Apple Team ID",
         re.compile(r"\bDEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10}\b"),
@@ -72,10 +68,6 @@ TEXT_PATTERNS = (
     (
         "hardcoded Bridge token",
         re.compile(r"\bBRIDGE_TOKEN\s*=\s*[\"'][^\"'\s]{16,}[\"']"),
-    ),
-    (
-        "deployment-specific endpoint",
-        re.compile(r"(?:\bapi\.ha1f110f8\b|\brem@192\.168\.|nyat\.app)", re.IGNORECASE),
     ),
 )
 TOKEN_ASSIGNMENT = re.compile(

@@ -1,75 +1,50 @@
 # RyougiWatch Bridge
 
-The Bridge connects the Watch app to a self-hosted AI backend. It uses Python 3.9+ and the standard library. The OpenClaw Gateway adapter also runs a Node.js process to receive streamed replies.
+## Quick start
 
-## Local Mock quickstart
+Python 3.9 or later is required. Mock and HTTP modes use the Python standard library. Gateway mode additionally uses Node.js and the Gateway runtime from the operator's OpenClaw installation.
 
-Run this from the repository root in a fresh checkout. The first Python command creates `Server/.env` with a random token and enables Mock mode. The second starts the Bridge on `127.0.0.1:8787`. If `.env` already exists, use a fresh checkout for this walkthrough. On macOS or Linux, use `python3` if `python` is unavailable.
+1. Copy `config.example.env` to `.env` and restrict access to that file. Generate a local token with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` and set `BRIDGE_TOKEN`. Enter that token as the Bearer token in the watch pairing screen.
+2. Run `./start.sh --check-config` and then `./start.sh`. On Windows use `start.ps1` with the same arguments. Mock mode returns local test replies. Only explicitly configured provider routes contact a model.
+3. For a watch on another device, configure the watch client with the HTTPS base URL for your own Bridge reverse proxy or private network endpoint. The Bridge binds to loopback by default. Keep the upstream credentials on the Bridge and use a separate Bridge pairing token.
 
-```sh
-cd Server
-python -X utf8 -c 'from pathlib import Path; import secrets; Path(".env").open("x", encoding="utf-8").write("BRIDGE_TOKEN=" + secrets.token_urlsafe(32) + "\nMOCK_MODE=true\n")'
-python server.py
-```
+The config check validates local settings and prompt readability. It makes no requests and creates no conversation database.
 
-In another terminal, check the service and send one message. The commands work in PowerShell and common macOS/Linux shells.
+## OpenClaw chat
 
-```sh
-cd Server
-python -X utf8 -c 'from urllib.request import urlopen; print(urlopen("http://127.0.0.1:8787/health", timeout=5).read().decode())'
-python -X utf8 -c 'import json; from pathlib import Path; from urllib.request import Request, urlopen; token = Path(".env").read_text(encoding="utf-8").splitlines()[0].split("=", 1)[1]; request = Request("http://127.0.0.1:8787/chat", json.dumps({"message": "Hello from Mock", "session_id": "readme-demo"}).encode(), {"Authorization": "Bearer " + token, "Content-Type": "application/json"}); print(urlopen(request, timeout=5).read().decode())'
-```
+Use a dedicated chat-only OpenClaw agent with tools, command directives, media automation, and outbound delivery disabled upstream. Confirm that policy before setting `MOCK_MODE=false` and `OPENCLAW_CHAT_ONLY=true`. The latter records the operator's configuration choice. OpenClaw applies the agent's tool policy.
 
-The health response shows Mock mode and the chat response contains a successful mock reply. Press `Ctrl+C` in the server terminal to stop it. The Bridge stores job data under the ignored `Server/data/` directory by default.
+- `OPENCLAW_MODE=http` uses an operator-configured HTTP(S) adapter. Set `OPENCLAW_HTTP_URL` to a fixed endpoint that accepts a JSON POST with `message` and `session_id` and returns a JSON `reply` string. Add `OPENCLAW_HTTP_TOKEN` for Bearer authentication if the adapter requires it. Use TLS outside loopback. This transport returns completed text and has no OpenClaw photo route.
+- `OPENCLAW_MODE=openclaw-gateway` uses the OpenClaw Gateway runtime. Set `OPENCLAW_SDK_ROOT` to the installed OpenClaw package directory containing its `package.json`, `OPENCLAW_AGENT` to the dedicated agent ID, and `OPENCLAW_GATEWAY_TOKEN` to your own loopback Gateway token. Adjust the loopback port and the advertised `OPENCLAW_THINKING_LEVELS` to match your installation. This transport supports streamed jobs, phase notifications, and Gateway JPEG attachments.
+- Former CLI deployments can migrate to either transport. Legacy `POST /chat` still returns a completed reply. On Gateway it uses the same fixed `chat.send` RPC as asynchronous jobs.
 
-## Choose a backend
+Gateway chat accepts text and validated JPEGs and disables delivery in its chat RPC. The Bridge can load the trusted, locally installed Gateway SDK. It launches only its fixed Node.js transport helper with a minimal environment. Gateway session messages beginning with command prefixes are rejected. The upstream agent policy must also disable command handling. Keep the Gateway on loopback and its credentials separate from the watch token.
 
-For an ongoing deployment, use [config.example.env](config.example.env) as a template. Copy it to `Server/.env` if you do not already have one. Generate a fresh `BRIDGE_TOKEN` of at least 32 characters. Choose a writable `BRIDGE_DATA_DIR` for persistent jobs. The template's `/var/lib/ryougi-watch-bridge` path is intended for a Linux service.
+## OpenAI-compatible and DeepSeek relays
 
-| Mode | Settings | Behavior |
-| --- | --- | --- |
-| Mock | `MOCK_MODE=true` | Local test replies with no upstream calls. |
-| OpenClaw Gateway | `MOCK_MODE=false`, `OPENCLAW_MODE=openclaw-gateway` | Receives text updates from the Gateway and streams job snapshots to the Watch. |
-| OpenClaw CLI | `MOCK_MODE=false`, `OPENCLAW_MODE=cli` | Calls a local `openclaw agent` process and returns its completed text to the Watch. |
-| HTTP backend | `MOCK_MODE=false`, `OPENCLAW_MODE=http` | Sends `message` and `session_id` to `OPENCLAW_HTTP_URL`. Set `OPENCLAW_HTTP_TOKEN` if your backend requires Bearer authentication. |
+For a compatible provider such as TokenFlux, set the full HTTPS `DIRECT_URL` for Chat Completions, the `DIRECT_API_KEY`, and the comma-separated `DIRECT_MODELS`. Use the exact provider model IDs. If your upstream accepts images on specific IDs, list those IDs in `DIRECT_IMAGE_MODELS`. The watch learns advertised models from `/health`. It gets a distinct error if an explicitly chosen model cannot accept a JPEG.
 
-### Streamed OpenClaw replies
+For the built-in DeepSeek route, provide `DEEPSEEK_API_KEY`. It uses the official DeepSeek Chat Completions endpoint and the source version's `deepseek-flash` and `deepseek-v4-pro` IDs. The source version advertises JPEG support for `deepseek-flash`. Provider support depends on the configured service and model. Both relays use the general-purpose system prompt in `direct-prompt.example.txt` by default. Set `DIRECT_PROMPT_FILE` to an absolute path outside the source checkout for your own UTF-8 prompt. For OpenClaw, configure the dedicated agent's persona on its own host.
 
-Install Node.js and an OpenClaw version that provides the Gateway runtime used by `gateway_stream.mjs`. Configure `.env` for your local Gateway.
+## Watch API
 
-```dotenv
-MOCK_MODE=false
-OPENCLAW_MODE=openclaw-gateway
-OPENCLAW_AGENT=main
-OPENCLAW_GATEWAY_HOST=127.0.0.1
-OPENCLAW_GATEWAY_PORT=18789
-OPENCLAW_GATEWAY_TOKEN=<your private Gateway token>
-OPENCLAW_THINKING_LEVELS=off,high,max
-```
+- `GET /health` enables discovery and advertises capabilities, thinking levels, and configured model IDs.
+- The pairing token authenticates `GET /v1/capabilities`, `GET /v1/diagnostics`, `POST /chat`, `POST /v1/chat/jobs`, and the job status and events endpoints `GET /v1/chat/jobs/<id>` and `GET /v1/chat/jobs/<id>/events`.
+- Asynchronous jobs retain their identifiers and results across restarts. A retry reuses the original request data. The event subscriber can reconnect or poll the same job. Bridge results can contain ordinary Markdown, fenced code, display math, and text attachments.
+- The watch sends a text attachment inside the `message` string with a UTF-8 JSON object containing `filename` and `content`. A reply can include a standalone Markdown fence whose info string is `file:filename.txt`. The watch interprets it as an attachment, with a limit of 4 KiB of UTF-8 file content. Use a longer fence when its contents include backticks. The Bridge preserves the payload and reply text through poll and stream responses.
+- The Bridge stores conversation content and photos for asynchronous jobs in its private SQLite data directory. Use a dedicated account and restrict access to the data directory and `.env`.
 
-Set `OPENCLAW_THINKING_LEVELS` to the levels your selected model supports. `GET /health` advertises the configured levels so the Watch can offer them for new jobs. Use separate values for Bridge and Gateway authentication.
+## Linux service and tests
 
-### Run the service
+The optional systemd template expects a dedicated `ryougi-bridge` account and the files under `/opt/ryougiwatch/Server`. Put `.env` at that location with restricted permissions and set `BRIDGE_DATA_DIR=/var/lib/ryougiwatch-bridge`. This matches the service's state directory. In Gateway mode, make the locally installed SDK readable to the service account outside protected home directories. Adjust the template to your system and install it through your normal service manager. Use the config check and authenticated diagnostics to verify startup without sending a model request.
 
-For foreground use, run `python server.py` from `Server/`. On a Linux host running systemd, review [the service unit](ryougi-watch-bridge.service) and use `./install_service.sh` to install it after configuring a real OpenClaw backend. The installer requires `MOCK_MODE=false` and a deployment path without spaces. `./start.sh` expects the installer's `.venv` and is used by the installed service.
+From this directory, run `python3 -B -m unittest -v`. The suite uses loopback HTTP/SSE and a fake Gateway SDK. It exercises Bridge behavior with synthetic credentials and fixtures.
 
-Keep `BRIDGE_HOST=127.0.0.1`. Provide a reachable HTTPS endpoint for the Bridge when connecting a Watch, and keep the Gateway port on loopback. Keep `.env`, logs, and databases out of source control. See the [security policy](../SECURITY.md#deployment-guidance).
+## 中文部署说明
 
-## Bridge API
-
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /health` | Bridge status, mode, capabilities and configured thinking levels. |
-| `POST /chat` | Legacy synchronous chat, including the local mock check above. |
-| `POST /v1/chat/jobs` | Create or recover an asynchronous job by request ID. |
-| `GET /v1/chat/jobs/<job-id>` | Poll the latest snapshot for a job. |
-| `GET /v1/chat/jobs/<job-id>/events` | Read Server-Sent Events in Gateway mode. Each `data:` line contains a job snapshot. |
-| `GET /v1/capabilities` and `GET /v1/diagnostics` | Check Bridge capabilities and component diagnostics. |
-
-Send `Authorization: Bearer <BRIDGE_TOKEN>` on all requests except `GET /health`. A job creation request includes `message`, `session_id`, `conversation_id` and `request_id`. Both IDs are UUIDs. In Gateway mode, a request may also specify a supported `thinking_level`. If the SSE connection drops, poll the same job ID for the final reply.
-
-## Tests
-
-Run the Bridge suite with `python -m unittest -v test_server.py` from `Server/`. For full coverage use a POSIX host with Node.js. The Gateway tests use a local stub runtime, and the database permission test checks POSIX mode bits. See the [v2.5.0 verification record](../VERIFICATION.md) for the original release test results.
-
-From the repository root, run `python scripts/audit_release.py` and `python -m unittest -v scripts/test_release_structure.py` before publishing a source snapshot.
+1. 安装 Python 3.9 或以上版本。将 `config.example.env` 复制为 `.env` 并限制文件访问权限。用 `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` 生成自己的 `BRIDGE_TOKEN`。
+2. 运行 `./start.sh --check-config` 本地校验，再运行 `./start.sh`。Windows 可运行 `start.ps1`。默认是本地 Mock。跨设备连接时，使用自己的 HTTPS 反向代理或私有网络服务，在手表客户端配置 Bridge 基础 URL，再在配对界面填 Token。
+3. OpenClaw 请使用专用聊天 agent，并在上游关闭工具、命令、媒体自动化与外部投递。完成上游配置后设置 `OPENCLAW_CHAT_ONLY=true` 和 `MOCK_MODE=false`。普通 HTTP 模式填写上游 URL 和 Token。Gateway 模式需安装 Node.js，并填写 OpenClaw 安装目录、专用 agent ID 和回环 Gateway Token。Gateway 支持流式回复与照片。
+4. TokenFlux 等兼容直连填写完整 HTTPS Chat Completions 地址、API Key、规范模型 ID 及可选的视觉模型 ID。DeepSeek 使用单独的 `DEEPSEEK_API_KEY`。可通过 `DIRECT_PROMPT_FILE` 设定自己的 UTF-8 人格文件。默认示例为通用人格。
+5. 文本附件沿用手表协议。发给模型时，附件位于 `message` 内的 UTF-8 JSON。回复中的独立 `file:文件名.txt` Markdown 围栏由手表解析。Bridge 保留原文与换行，单份附件上限由手表设为 4 KiB。
+6. Linux 可按上文手动配置 systemd 样例。安装后可检查 `/health` 与需要认证的 `/v1/diagnostics`。运行 `python3 -B -m unittest -v` 可执行本地模拟测试。

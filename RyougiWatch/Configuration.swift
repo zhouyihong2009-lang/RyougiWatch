@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 enum AppEnvironment: String {
     case local
@@ -12,6 +13,8 @@ struct ConfigurationValidation: Equatable {
 }
 
 enum AppConfiguration {
+    private static let bridgeBaseURLDefaultsKey = "Ryougi.bridge.baseURL"
+
     static var environment: AppEnvironment {
         guard let raw = Bundle.main.object(forInfoDictionaryKey: "AppEnvironment") as? String else {
             return .production
@@ -36,8 +39,35 @@ enum AppConfiguration {
     }
 
     static func baseURL(for environment: AppEnvironment) -> URL? {
+        if let stored = UserDefaults.standard.string(forKey: bridgeBaseURLDefaultsKey),
+           let url = validatedBaseURL(stored) {
+            return url
+        }
         let key = environment == .production ? "BridgeProductionBaseURL" : "BridgeLocalBaseURL"
-        guard let raw = Bundle.main.object(forInfoDictionaryKey: key) as? String,
+        return validatedBaseURL(Bundle.main.object(forInfoDictionaryKey: key) as? String)
+    }
+
+    static var storedBridgeBaseURLString: String? {
+        guard let raw = UserDefaults.standard.string(forKey: bridgeBaseURLDefaultsKey),
+              validatedBaseURL(raw) != nil else {
+            return nil
+        }
+        return raw
+    }
+
+    static func canSaveBridgeURL(_ rawValue: String) -> Bool {
+        validatedBaseURL(rawValue) != nil
+    }
+
+    static func saveBridgeURL(_ rawValue: String) -> Bool {
+        guard let url = validatedBaseURL(rawValue) else { return false }
+        UserDefaults.standard.set(url.absoluteString, forKey: bridgeBaseURLDefaultsKey)
+        return true
+    }
+
+    static func validatedBaseURL(_ rawValue: String?) -> URL? {
+        guard let raw = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
               !raw.contains("replace-with"),
               !raw.contains("your-"),
               !raw.contains("example.com"),
@@ -61,7 +91,45 @@ enum AppConfiguration {
     }
 
     static var bridgeToken: String? {
-        normalizedBridgeToken(Bundle.main.object(forInfoDictionaryKey: "BridgeToken") as? String)
+        storedBridgeToken
+            ?? normalizedBridgeToken(Bundle.main.object(forInfoDictionaryKey: "BridgeToken") as? String)
+    }
+
+    private static let bridgeTokenQuery: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: Bundle.main.bundleIdentifier ?? "RyougiWatch",
+        kSecAttrAccount as String: "bridge-token"
+    ]
+
+    private static var storedBridgeToken: String? {
+        var query = bridgeTokenQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return normalizedBridgeToken(String(data: data, encoding: .utf8))
+    }
+
+    static func canSaveBridgeToken(_ rawValue: String) -> Bool {
+        guard let token = normalizedBridgeToken(rawValue) else { return false }
+        return token.utf8.count >= 32 && token.utf8.allSatisfy { (33...126).contains($0) }
+    }
+
+    static func saveBridgeToken(_ rawValue: String) -> Bool {
+        guard canSaveBridgeToken(rawValue), let token = normalizedBridgeToken(rawValue) else { return false }
+        let value: [String: Any] = [kSecValueData as String: Data(token.utf8)]
+        let status = SecItemUpdate(bridgeTokenQuery as CFDictionary, value as CFDictionary)
+        if status != errSecItemNotFound { return status == errSecSuccess }
+        var item = bridgeTokenQuery.merging(value) { _, new in new }
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func saveBridgeConfiguration(baseURL: String, token rawToken: String) -> Bool {
+        guard canSaveBridgeURL(baseURL), canSaveBridgeToken(rawToken) else { return false }
+        guard saveBridgeToken(rawToken) else { return false }
+        return saveBridgeURL(baseURL)
     }
 
     static func normalizedBridgeToken(_ rawValue: String?) -> String? {
@@ -120,7 +188,7 @@ enum AppConfiguration {
         guard tokenConfigured else {
             return ConfigurationValidation(
                 isValid: false,
-                summary: "Bridge Token missing",
+                summary: "请在设置中配置 Bridge Token",
                 technicalCode: "BRIDGE_TOKEN_MISSING"
             )
         }

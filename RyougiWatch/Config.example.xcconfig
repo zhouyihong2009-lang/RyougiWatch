@@ -1,6 +1,6 @@
-// Copy to Config.local.xcconfig. The local file is ignored by Git.
-// Use a private random token that matches Server/.env.
-APP_ENVIRONMENT = local
+// Optional build-time overrides. The app also accepts a URL and token at runtime.
+// Copy this file to Config.local.xcconfig only if you need build-time defaults.
+APP_ENVIRONMENT = production
 BRIDGE_LOCAL_BASE_URL = http:/$()/127.0.0.1:8787
-BRIDGE_PRODUCTION_BASE_URL = https:/$()/your-watch-bridge.invalid
+BRIDGE_PRODUCTION_BASE_URL =
 BRIDGE_TOKEN =

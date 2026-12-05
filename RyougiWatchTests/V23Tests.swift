@@ -25,6 +25,45 @@ private final class TestNotificationProvider: NotificationProvider {
 }
 
 final class V23ModelTests: XCTestCase {
+    func testTextAttachmentKeepsItsNameAndTextThroughSaveAndSend() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = WatchAttachmentStore(directory: directory)
+        let content = "第一行\n```\n末尾  "
+        let attachment = try WatchAttachment(name: "笔记.md", text: content)
+        try store.save(attachment)
+        try store.save(WatchAttachment(name: "笔记.md", text: content))
+        XCTAssertEqual(try store.load(), [attachment])
+        let message = try attachment.message(instruction: "总结")
+        let payload = try XCTUnwrap(message.components(separatedBy: "\n").last)
+        let data = Data(payload.utf8)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: data), [
+            "filename": "笔记.md", "content": content,
+        ])
+        try store.remove(attachment)
+        XCTAssertEqual(try store.load(), [])
+    }
+
+    func testTextAttachmentExportPreservesNameAndUTF8Bytes() async throws {
+        let contents = "第一行\n```\n末尾  "
+        let attachment = try WatchAttachment(name: "demo.md", text: contents)
+        let exported = try await attachment.exported(as: .plainText)
+        XCTAssertEqual(attachment.name, "demo.md")
+        XCTAssertEqual(exported, Data(contents.utf8))
+    }
+
+    func testAttachmentReplyRequiresCompleteFenceAndSafeFilename() async throws {
+        let blocks = await ReplyBlock.parse("````file:report.txt\nA\n```\nB\n````")
+        guard case .attachment(let attachment) = blocks.first else {
+            return XCTFail("Expected an attachment")
+        }
+        XCTAssertEqual(attachment.name, "report.txt")
+        XCTAssertEqual(attachment.text, "A\n```\nB")
+        let unsafe = await ReplyBlock.parse("```file:../report.txt\nA\n```")
+        XCTAssertEqual(unsafe, [.code(language: "file:../report.txt", text: "A")])
+        XCTAssertThrowsError(try WatchAttachment(name: "large.txt", text: String(repeating: "中", count: 1400)))
+    }
+
     func testNotificationStatusMapping() {
         XCTAssertEqual(NotificationStatus(.notDetermined), .notDetermined)
         XCTAssertEqual(NotificationStatus(.authorized), .authorized)
@@ -76,6 +115,8 @@ final class V23ModelTests: XCTestCase {
         XCTAssertTrue(settings.replyNotificationsEnabled)
         XCTAssertTrue(settings.notificationPreview)
         XCTAssertEqual(settings.thinkingLevel, .off)
+        XCTAssertFalse(settings.showThinkingSummary)
+        XCTAssertNil(settings.directModel)
 
         settings.replyDisplay = .complete
         settings.typingSpeed = .fast
@@ -83,6 +124,8 @@ final class V23ModelTests: XCTestCase {
         settings.replyNotificationsEnabled = false
         settings.notificationPreview = false
         settings.thinkingLevel = .high
+        settings.showThinkingSummary = true
+        settings.directModel = "vendor/fast"
 
         let restored = WatchPreferences(defaults: defaults)
         XCTAssertEqual(restored.replyDisplay, .complete)
@@ -91,6 +134,22 @@ final class V23ModelTests: XCTestCase {
         XCTAssertFalse(restored.replyNotificationsEnabled)
         XCTAssertFalse(restored.notificationPreview)
         XCTAssertEqual(restored.thinkingLevel, .high)
+        XCTAssertTrue(restored.showThinkingSummary)
+        XCTAssertEqual(restored.directModel, "vendor/fast")
+    }
+
+    @MainActor
+    func testThemeAccentDefaultsAndPersists() throws {
+        let domain = "RyougiThemePreferenceTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+
+        let settings = WatchPreferences(defaults: defaults)
+        XCTAssertEqual(settings.themeAccent, .crimson)
+
+        settings.themeAccent = .jade
+        let restored = WatchPreferences(defaults: defaults)
+        XCTAssertEqual(restored.themeAccent, .jade)
     }
 
     @MainActor
@@ -169,6 +228,51 @@ final class V23ModelTests: XCTestCase {
         XCTAssertEqual(reveal.visibleText, "你好。")
     }
 
+    func testLongReplyCatchesUpWithoutSplittingGraphemes() {
+        var reply = ReplyTextReveal(text: String(repeating: "👩🏽‍💻", count: 250), isLive: true)
+        reply.advanceFrame(for: .standard)
+        XCTAssertGreaterThan(reply.visibleText.count, 1)
+        XCTAssertLessThan(reply.visibleText.count, 250)
+        XCTAssertTrue(reply.visibleText.allSatisfy { $0 == "👩🏽‍💻" })
+    }
+
+    func testNewConversationGetsAnIndependentSession() {
+        let first = Conversation()
+        let second = Conversation()
+        XCTAssertNotEqual(first.sessionID, second.sessionID)
+        XCTAssertEqual(Conversation(id: first.id).sessionID, first.sessionID)
+    }
+
+    func testReplyPreservesCodeAndSeparatesMathFromMarkdown() async {
+        let markdown = "**计算**\n\n"
+            + String(repeating: "\u{60}", count: 3) + "swift\nlet x = 2\n"
+            + String(repeating: "\u{60}", count: 3) + "\n\n$$x^2 + 1$$"
+        let blocks = await ReplyBlock.parse(markdown)
+        XCTAssertEqual(blocks.count, 3)
+        XCTAssertTrue(blocks.contains(.code(language: "swift", text: "let x = 2")))
+        XCTAssertTrue(blocks.contains(.formula("x^2 + 1")))
+    }
+
+    func testPhotoMessageRoundTripsThroughHistory() throws {
+        let bytes = Data([255, 216, 255, 217])
+        let message = Message(role: .user, text: "看看这张照片", photo: bytes)
+        let restored = try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(message))
+        XCTAssertEqual(restored.photo, bytes)
+        XCTAssertEqual(restored.text, message.text)
+        let plain = Message(role: .user, text: "你好")
+        XCTAssertNil(try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(plain)).photo)
+    }
+
+    func testUnknownJobErrorsCannotEchoPrivateUpstreamDetails() {
+        let id = UUID()
+        let known = AppRequestError.fromJobCode("DIRECT_AUTH_FAILED", requestID: id, httpStatus: 401)
+        XCTAssertEqual(known.httpStatus, 401)
+        XCTAssertFalse(known.isRetryable)
+        XCTAssertEqual(ErrorHistoryEntry(error: known).appError.title, known.title)
+        let unknown = AppRequestError.fromJobCode("Unexpected upstream string", requestID: id)
+        XCTAssertEqual(unknown.technicalCode, "OPENCLAW_UNAVAILABLE")
+    }
+
     func testSavedReplyIsFullyVisibleOnFirstDisplay() {
         let reveal = ReplyTextReveal(text: "已保存的回复", isLive: false)
         XCTAssertEqual(reveal.visibleText, "已保存的回复")
@@ -208,6 +312,22 @@ final class V23ModelTests: XCTestCase {
         XCTAssertEqual(AppConfiguration.normalizedBridgeToken("  bridge-token \n"), "bridge-token")
         XCTAssertNil(AppConfiguration.normalizedBridgeToken(" \n"))
         XCTAssertNil(AppConfiguration.normalizedBridgeToken("replace-with-your-token"))
+    }
+
+    func testRuntimeBridgeURLValidationAndNormalization() {
+        XCTAssertEqual(
+            AppConfiguration.validatedBaseURL(" https://bridge.example.net/api/ "),
+            URL(string: "https://bridge.example.net/api")
+        )
+        XCTAssertEqual(
+            AppConfiguration.validatedBaseURL("http://127.0.0.1:8787"),
+            URL(string: "http://127.0.0.1:8787")
+        )
+        XCTAssertNil(AppConfiguration.validatedBaseURL(""))
+        XCTAssertNil(AppConfiguration.validatedBaseURL("ftp://bridge.example.net"))
+        XCTAssertNil(AppConfiguration.validatedBaseURL("https://user:password@bridge.example.net"))
+        XCTAssertNil(AppConfiguration.validatedBaseURL("https://bridge.example.net?token=value"))
+        XCTAssertNil(AppConfiguration.validatedBaseURL("https://replace-with-your-host.invalid"))
     }
 
     func testProductionConfigurationRejectsLocalEndpoint() {

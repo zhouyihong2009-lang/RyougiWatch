@@ -2,6 +2,7 @@
 """Validate public-release version and build-setting invariants."""
 
 from pathlib import Path
+import re
 import unittest
 
 
@@ -19,6 +20,7 @@ class ReleaseStructureTests(unittest.TestCase):
             "SECURITY.md",
             "LICENSE",
             "CHANGELOG.md",
+            "RELEASE_NOTES_v2.5.1.md",
             "RELEASE_NOTES_v2.5.0.md",
         ):
             self.assertTrue((ROOT / relative).is_file(), relative)
@@ -40,12 +42,14 @@ class ReleaseStructureTests(unittest.TestCase):
         project = self.read("RyougiWatch.xcodeproj/project.pbxproj")
         self.assertNotRegex(project, r"BRIDGE_TOKEN\s*=\s*[\"'][^\"']+[\"']")
         self.assertNotRegex(project, r"DEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10}")
-        self.assertNotIn("com." + "kennyzhou", project)
+        identifiers = re.findall(r'PRODUCT_BUNDLE_IDENTIFIER\s*=\s*"?([^;"\s]+)', project)
+        self.assertTrue(identifiers)
+        self.assertTrue(all(value.startswith("org.example.ryougiwatch") for value in identifiers))
 
-    def test_release_version_is_v250(self) -> None:
+    def test_release_version_is_v251(self) -> None:
         project = self.read("RyougiWatch.xcodeproj/project.pbxproj")
-        self.assertIn("MARKETING_VERSION = 2.5.0;", project)
-        self.assertIn("CURRENT_PROJECT_VERSION = 2;", project)
+        self.assertIn("MARKETING_VERSION = 2.5.1;", project)
+        self.assertIn("CURRENT_PROJECT_VERSION = 3;", project)
         self.assertNotIn("MARKETING_VERSION = 2.3.1;", project)
 
     def test_private_local_files_are_ignored(self) -> None:

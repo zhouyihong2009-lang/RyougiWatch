@@ -20,7 +20,7 @@ Generate a fresh Bridge token for each deployment:
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-Keep it in `Server/.env` and the ignored `RyougiWatch/Config.local.xcconfig`. Never commit either local file.
+Keep it in `Server/.env`. In the Watch app, enter the same token through `History → Settings → Bridge Pairing`; it is saved in the Keychain. An ignored `RyougiWatch/Config.local.xcconfig` is available only for optional private build-time defaults. Never commit any of these local files.
 
 ## Deployment guidance
 
@@ -32,7 +32,7 @@ Keep it in `Server/.env` and the ignored `RyougiWatch/Config.local.xcconfig`. Ne
 
 ## Distribution boundary
 
-The current Watch app reads its token from private build settings. That is suitable for a self-hosted personal build. A token embedded in a distributed binary can be recovered. Before publishing one app binary for multiple users, replace build-time credentials with a per-user authorization design.
+The public Watch app accepts a per-user Bridge URL and token at runtime, so one source release can be built without shared credentials. A token embedded through optional build settings can be recovered from a distributed binary. Do not distribute a signed build that contains another person's credentials.
 
 ## Release audit
 
