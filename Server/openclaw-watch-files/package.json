@@ -1,0 +1,9 @@
+{
+  "name": "ryougi-watch-files",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "peerDependencies": { "openclaw": ">=2026.3.24-beta.2" },
+  "openclaw": { "extensions": ["./index.js"] },
+  "scripts": { "test": "node --test send.test.js" }
+}

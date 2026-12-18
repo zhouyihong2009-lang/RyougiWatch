@@ -1,8 +1,8 @@
 # RyougiWatch
 
-RyougiWatch 是面向自托管 AI 助手的原生 watchOS 客户端。它通过轻量 Python Bridge 连接 OpenClaw Gateway、兼容 HTTP 后端或 TokenFlux 兼容的 Chat Completions 服务。
+RyougiWatch 是面向自托管 AI 助手的原生 watchOS 客户端。它通过轻量 Python Bridge 连接 OpenClaw Gateway、兼容 HTTP 后端或 OpenAI 兼容的 Chat Completions 服务。
 
-2.5.1 是源码版本，不包含预签名 App、IPA 或个人安装包。安装到实体手表时，请使用你自己的 Apple Development Team 和 Bundle Identifier 在 Xcode 中构建。
+2.5.2 是源码版本，不包含预签名 App、IPA 或个人安装包。安装到实体手表时，请使用你自己的 Apple Development Team 和 Bundle Identifier 在 Xcode 中构建。
 
 [English](README.md)
 
@@ -17,13 +17,16 @@ RyougiWatch 是面向自托管 AI 助手的原生 watchOS 客户端。它通过�
 - Bridge 或模型不支持图片时，App 会给出明确错误，而不是静默失败。
 - DeepSeek Flash、DeepSeek V4 Pro 和 Bridge 公布的直连模型会使用清晰的显示名称。
 - 可在 App 内配置自己的 Bridge URL 和配对 Token；Token 保存在 Apple Watch 钥匙串。
-- Bridge 支持可选的 TokenFlux 兼容直连和内置 DeepSeek 路由。
+- Bridge 支持可选的 OpenAI 兼容直连和内置 DeepSeek 路由。
 - 本地对话历史、启动自检、完成提醒和错误详情。
 - 基础 Markdown 段落与行内格式、围栏代码块和部分块级 LaTeX。
 - 支持请求、预览、保存、新建、转发和分享最多 4 KiB 的 UTF-8 文本附件。
+- 块级公式中的分式上下排版，支持嵌套分式、常用符号和上下标，长公式可横向滚动。
+- 独立的 RyougiCodex 页面可连接专用 OpenClaw Agent，实时读取扩展并查看工具事件和上游思考摘要。
+- 支持按模型调节思考强度、设置外接模型人格，以及用当前模型重新回复。
+- 内置 Markdown 和纯文本阅读器，支持收到图片后预览及可选的 Bridge 联网搜索。
 
-富文本范围不包括完整 LaTeX、行内公式或语法高亮。复杂公式可能按普通文本显示。
-
+Agent、联网搜索、模型供应商和文件投递的配置见 [Bridge 部署说明](Server/README.md)。
 
 ## 模拟器截图
 
@@ -57,7 +60,7 @@ Bridge 默认只监听回环地址。通过私有 HTTPS 隧道或反向代理只
 - 仅 OpenClaw Gateway 模式需要 Node.js 和兼容的 OpenClaw 安装。
 - 安装到实体手表需要你自己的 Apple Development Team 和 Bundle Identifier。
 
-主 Scheme 面向 watchOS 26.2。较早的 `RyougiWatch` target 仍保留 watchOS 9.0 部署目标，便于旧 SDK 做源码构建。
+主 Scheme 面向 watchOS 26.2。较早的 `RyougiWatch` target 的最低部署版本为 watchOS 10.0。
 
 ## 构建 Watch App
 
@@ -123,7 +126,7 @@ Watch 只显示 `GET /health` 实际公布的思考档位。专用聊天 agent �
 
 ## 直连模型与照片
 
-可选直连路由接受遵循预期协议的 HTTPS Chat Completions SSE 服务，包括 TokenFlux 兼容服务：
+可选直连路由接受遵循预期协议的 HTTPS Chat Completions SSE 服务：
 
 ```dotenv
 DIRECT_URL=https://provider.example/v1/chat/completions
@@ -168,7 +171,7 @@ Bridge 使用 Bearer Token 保护聊天接口，以常量时间比较 Token，�
 
 ## 发布
 
-当前公开版本为 `v2.5.1`。参见 [CHANGELOG.md](CHANGELOG.md) 和 [RELEASE_NOTES_v2.5.1.md](RELEASE_NOTES_v2.5.1.md)。
+当前公开版本为 `v2.5.2`。参见 [CHANGELOG.md](CHANGELOG.md) 和 [RELEASE_NOTES_v2.5.2.md](RELEASE_NOTES_v2.5.2.md)。
 
 ## 许可证
 

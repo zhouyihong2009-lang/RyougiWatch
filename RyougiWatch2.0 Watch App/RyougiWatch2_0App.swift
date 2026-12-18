@@ -21,7 +21,7 @@ struct RyougiWatch2_0App: App {
                     await notificationManager.configureForLaunch(requestPermission: viewModel.preferences.replyNotificationsEnabled)
                 }
                 .onChange(of: notificationManager.pendingDeepLink) { deepLink in
-                    guard let deepLink else { return }
+                    guard let deepLink, viewModel.conversations.contains(where: { $0.id == deepLink.conversationID }) else { return }
                     viewModel.handleNotificationDeepLink(deepLink)
                     notificationManager.consumeDeepLink()
                 }

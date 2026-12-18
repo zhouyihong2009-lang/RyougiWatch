@@ -56,7 +56,7 @@ class RunningServer:
         self.thread.join(timeout=2)
         self.temp.cleanup()
 
-    def request(self, path, body=None, token=TOKEN):
+    def request(self, path, body=None, token=TOKEN, *, timeout=3):
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Content-Type": "application/json"}
         if token is not None:
@@ -68,7 +68,7 @@ class RunningServer:
             method="POST" if data is not None else "GET",
         )
         try:
-            with urllib.request.urlopen(request, timeout=3) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 return response.status, json.loads(response.read())
         except urllib.error.HTTPError as exc:
             try:
@@ -121,8 +121,12 @@ export class GatewayClient {
         if (process.env.BRIDGE_TEST_ENV_SENTINEL !== undefined) {
             throw new Error("Bridge inherited an unrelated environment variable");
         }
-        const {onEvent, onClose, url, token, scopes} = this.options;
-        writeFileSync(file("request.json"), JSON.stringify({method,args,url,token,scopes}));
+        const {onEvent, onClose, url, token, scopes, caps} = this.options;
+        if (method === "skills.status") return { skills: [{ name: "superpowers", eligible: args.agentId === "watch-agent" }] };
+        if (method === "plugins.list") return { plugins: [{ id: "test-plugin", runtime: { state: "active" } }] };
+        if (method === "tools.catalog") return { groups: [] };
+        if (method === "sessions.list") return { defaults: { thinkingLevels: ["off", "max", "ultra"].map(id => ({ id })) } };
+        writeFileSync(file("request.json"), JSON.stringify({method,args,url,token,scopes,caps}));
         const emit = (state, text, runId = args.idempotencyKey, sessionKey = args.sessionKey) => onEvent({
             event: "chat",
             payload: { runId, sessionKey, state, errorMessage: "private upstream error",
@@ -131,6 +135,14 @@ export class GatewayClient {
                     {type: "text", text}] } }
         });
         const ending = readFileSync(file("ending"), "utf8");
+        if (caps?.includes("tool-events")) {
+            const tool = (runId, name, args) => onEvent({ event: "agent", payload: {
+                runId, stream: "tool", sessionKey: this.sessionKey,
+                data: { phase: "start", name, args },
+            } });
+            tool("other-job", "other-run", {});
+            tool(args.idempotencyKey, "edit", { path: "fixture.md", newText: "private content" });
+        }
         emit("delta", "unrelated event", "other-job");
         emit("delta", "foreign session", args.idempotencyKey, "agent:watch-chat:another-session");
         if (ending === "staged") {
@@ -155,6 +167,7 @@ export class GatewayClient {
             if (!existsSync(file("release"))) return;
             clearInterval(this.poll);
             if (ending === "done") emit("final", "第一段\n第二段");
+            if (ending === "empty") emit("final", "");
             if (ending === "attachment") emit("final", "附件如下\n\n````file:说明.txt\nα\n  beta\n```\n````\n");
             if (ending === "error") emit("error", "");
             if (ending === "timeout") emit("error", "");
@@ -375,6 +388,8 @@ class BridgeHTTPTests(unittest.TestCase):
             _, final = app.await_terminal(job["job_id"])
             self.assertEqual(final["status"], "completed")
             self.assertEqual(gateway.request["args"]["thinking"], "max")
+            self.assertEqual(app.request("/v1/models/refresh", {}, timeout=15)[1]["thinking_levels"], ["off", "max", "ultra"])
+            self.assertEqual(app.create_job(str(uuid.uuid4()), thinking_level="ultra")[0], 202)
 
     @unittest.skipUnless(shutil.which("node"), "OpenClaw streaming requires Node.js")
     def test_gateway_ack_and_session_scoped_reasoning_drive_phases(self):

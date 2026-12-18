@@ -1,8 +1,8 @@
 # RyougiWatch
 
-RyougiWatch is a native watchOS client for a self-hosted AI assistant. It pairs with a small Python Bridge and can use OpenClaw Gateway, a compatible HTTP backend, or a TokenFlux-compatible Chat Completions endpoint.
+RyougiWatch is a native watchOS client for a self-hosted AI assistant. It pairs with a small Python Bridge and can use OpenClaw Gateway, a compatible HTTP backend, or an OpenAI-compatible Chat Completions endpoint.
 
-Version 2.5.1 is a source release. There is no prebuilt signed app or IPA in the release; build the project in Xcode with your own Apple Development Team and bundle identifier.
+Version 2.5.2 is a source release. There is no prebuilt signed app or IPA in the release; build the project in Xcode with your own Apple Development Team and bundle identifier.
 
 [简体中文说明](README.zh-CN.md)
 
@@ -17,13 +17,16 @@ Version 2.5.1 is a source release. There is no prebuilt signed app or IPA in the
 - Clear errors when the Bridge or selected model does not support image input.
 - Friendly model labels for DeepSeek Flash and DeepSeek V4 Pro, plus Bridge-advertised direct model names.
 - Runtime Bridge URL and token pairing. The URL is stored locally and the token is stored in the Apple Watch Keychain.
-- Optional TokenFlux-compatible direct routing and built-in DeepSeek routing in the Bridge.
+- Optional OpenAI-compatible direct routing and built-in DeepSeek routing in the Bridge.
 - Local conversation history, startup diagnostics, reply notifications, and error details.
 - Basic Markdown paragraphs and inline formatting, fenced code blocks, and some block-level LaTeX.
 - Request, preview, save, create, forward, and share UTF-8 text attachments up to 4 KiB.
+- Stacked fractions, nested fractions, common LaTeX symbols and scripts in display math. Long equations can scroll horizontally.
+- A separate RyougiCodex page for an optional OpenClaw action agent, with live skills and plugins, tool activity, and upstream reasoning summaries.
+- Per-model reasoning controls, custom personas for direct models, and **Reply again** with the current model.
+- A built-in Markdown and plain-text reader, incoming image previews, and optional Bridge web search.
 
-The rich-text renderer does not claim full LaTeX support, inline math, or syntax highlighting. Complex formulas may remain text.
-
+For agent, search, model-provider, and file-delivery setup, see [Bridge setup](Server/README.md).
 
 ## Simulator screenshots
 
@@ -57,7 +60,7 @@ The Bridge listens on loopback by default. Expose only the Bridge through a priv
 - Node.js and a compatible OpenClaw installation only for OpenClaw Gateway mode.
 - Your own Apple Development Team and Bundle Identifier for installation on a physical Watch.
 
-The main scheme targets watchOS 26.2. The older `RyougiWatch` target retains a watchOS 9.0 deployment target for source compatibility.
+The main scheme targets watchOS 26.2. The older `RyougiWatch` target targets watchOS 10.0 or later.
 
 ## Build the Watch app
 
@@ -123,7 +126,7 @@ The Watch only displays thinking levels advertised by `GET /health`. See [Bridge
 
 ## Direct models and photos
 
-The optional direct route accepts any HTTPS Chat Completions SSE endpoint that follows the expected protocol, including a TokenFlux-compatible provider:
+The optional direct route accepts any HTTPS Chat Completions SSE endpoint that follows the expected protocol:
 
 ```dotenv
 DIRECT_URL=https://provider.example/v1/chat/completions
@@ -168,7 +171,7 @@ Use a new random token for each Bridge. Keep `Server/.env` and private xcconfig 
 
 ## Release
 
-The current public version is `v2.5.1`. See [CHANGELOG.md](CHANGELOG.md) and [RELEASE_NOTES_v2.5.1.md](RELEASE_NOTES_v2.5.1.md).
+The current public version is `v2.5.2`. See [CHANGELOG.md](CHANGELOG.md) and [RELEASE_NOTES_v2.5.2.md](RELEASE_NOTES_v2.5.2.md).
 
 ## License
 

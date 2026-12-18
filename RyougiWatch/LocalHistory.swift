@@ -4,13 +4,14 @@ enum LocalHistory {
     private static let maximumMessages = 40
     private static let maximumConversations = 50
 
-    static func load() -> ConversationArchive {
+    static func load(agent: Bool = false) -> ConversationArchive {
+        let archiveFileURL = archiveURL(agent: agent)
         if let data = try? Data(contentsOf: archiveFileURL),
            let archive = try? JSONDecoder().decode(ConversationArchive.self, from: data) {
             return normalized(archive)
         }
 
-        guard let legacyData = try? Data(contentsOf: legacyFileURL),
+        guard !agent, let legacyData = try? Data(contentsOf: legacyFileURL),
               let legacyMessages = try? JSONDecoder().decode([Message].self, from: legacyData),
               !legacyMessages.isEmpty else {
             return ConversationArchive(activeConversationID: nil, conversations: [])
@@ -26,7 +27,8 @@ enum LocalHistory {
         )
     }
 
-    static func save(_ archive: ConversationArchive) {
+    static func save(_ archive: ConversationArchive, agent: Bool = false) {
+        let archiveFileURL = archiveURL(agent: agent)
         let archive = normalized(archive)
         guard let data = try? JSONEncoder().encode(archive) else { return }
         do {
@@ -76,8 +78,8 @@ enum LocalHistory {
         return base.appendingPathComponent("RyougiWatch", isDirectory: true)
     }
 
-    private static var archiveFileURL: URL {
-        applicationSupportDirectory.appendingPathComponent("conversations.json")
+    private static func archiveURL(agent: Bool) -> URL {
+        applicationSupportDirectory.appendingPathComponent(agent ? "agent-conversations.json" : "conversations.json")
     }
 
     private static var legacyFileURL: URL {
@@ -88,7 +90,8 @@ enum LocalHistory {
 enum ErrorHistory {
     private static let maximumEntries = 20
 
-    static func load() -> [ErrorHistoryEntry] {
+    static func load(agent: Bool = false) -> [ErrorHistoryEntry] {
+        let historyFileURL = historyURL(agent: agent)
         guard let data = try? Data(contentsOf: historyFileURL),
               let entries = try? JSONDecoder().decode([ErrorHistoryEntry].self, from: data) else {
             return []
@@ -96,7 +99,8 @@ enum ErrorHistory {
         return Array(entries.sorted { $0.timestamp > $1.timestamp }.prefix(maximumEntries))
     }
 
-    static func save(_ entries: [ErrorHistoryEntry]) {
+    static func save(_ entries: [ErrorHistoryEntry], agent: Bool = false) {
+        let historyFileURL = historyURL(agent: agent)
         let retained = Array(entries.sorted { $0.timestamp > $1.timestamp }.prefix(maximumEntries))
         guard let data = try? JSONEncoder().encode(retained) else { return }
         do {
@@ -110,11 +114,11 @@ enum ErrorHistory {
         }
     }
 
-    private static var historyFileURL: URL {
+    private static func historyURL(agent: Bool) -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base
             .appendingPathComponent("RyougiWatch", isDirectory: true)
-            .appendingPathComponent("recent-errors.json")
+            .appendingPathComponent(agent ? "agent-errors.json" : "recent-errors.json")
     }
 }

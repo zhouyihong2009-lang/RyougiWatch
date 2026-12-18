@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.5.2
+
+- Render stacked and nested display-math fractions, including fractions embedded in equations.
+- Add the optional RyougiCodex page with live OpenClaw extension discovery and streamed activity.
+- Add per-model reasoning controls, direct-model personas, and reply regeneration.
+- Add incoming image previews, a built-in text reader, and Bridge web search.
+
 ## v2.5.1 - 2026-12-05
 
 - Added five persistent Watch themes and compact chat, history, and composer layouts.

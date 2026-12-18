@@ -1,0 +1,10 @@
+{
+  "id": "ryougi-watch-files",
+  "name": "RyougiWatch file delivery",
+  "description": "Delivers a prepared file to an active RyougiWatch reply.",
+  "categories": ["other"],
+  "contracts": { "tools": ["ryougi_watch_send_file"] },
+  "toolMetadata": { "ryougi_watch_send_file": { "optional": true, "sideEffecting": true } },
+  "activation": { "onStartup": true },
+  "configSchema": { "type": "object", "additionalProperties": false }
+}

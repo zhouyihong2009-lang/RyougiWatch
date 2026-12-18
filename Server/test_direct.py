@@ -28,9 +28,19 @@ class DirectRelayTests(unittest.TestCase):
         self.requests = []
         self.release = threading.Event()
         self.script = self.finish
+        self.model_rows = []
+        self.model_status = 200
         test = self
 
         class Upstream(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/v1/models" or self.headers["Authorization"] != "Bearer provider-secret":
+                    self.send_error(403)
+                    return
+                self.send_response(test.model_status)
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": test.model_rows}).encode())
+
             def do_POST(self):
                 data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 test.requests.append((self.path, self.headers["Authorization"], data))
@@ -70,6 +80,57 @@ class DirectRelayTests(unittest.TestCase):
             direct_prompt_file=str(prompt), direct_timeout_seconds=timeout,
         )
         return app
+
+    def test_live_catalog_routes_new_model_and_drops_removed_model(self):
+        self.model_rows = [{"id": "vendor/new", "supports_vision": True,
+                            "supported_reasoning_efforts": ["high"]}]
+        with self.app() as app:
+            status, data = app.request("/v1/models/refresh", {})
+            self.assertEqual(status, 200)
+            self.assertEqual(data["direct_models"], ["vendor/new"])
+            self.assertEqual(data["image_models"], ["vendor/new"])
+            self.assertEqual(app.request("/health")[1]["direct_models"], ["vendor/new"])
+            self.assertEqual(app.create_job(model="vendor/fast")[1]["error_code"], "DIRECT_MODEL_UNAVAILABLE")
+            _, job = app.create_job(str(uuid.uuid4()), model="vendor/new", thinking_level="high")
+            self.assertEqual(app.await_terminal(job["job_id"])[1]["result"], "answer")
+            self.assertEqual(self.requests[-1][2]["model"], "vendor/new")
+            self.assertEqual(self.requests[-1][2]["reasoning_effort"], "high")
+
+    def test_persona_manual_reasoning_web_search_and_regenerate_use_selected_route(self):
+        app = self.app()
+        app.config = replace(app.config, search_api_key="search-test-key")
+        sources = [{"title": "Fixture", "url": "https://example.org", "snippet": "Recent result"}]
+        with app, mock.patch("server.search", return_value=sources) as search:
+            def complete(**kwargs):
+                status, job = app.create_job(str(uuid.uuid4()), **kwargs)
+                self.assertEqual(status, 202)
+                self.assertEqual(app.await_terminal(job["job_id"])[1]["status"], "completed")
+                return job["job_id"]
+
+            complete(model="vendor/fast", message="Prior context")
+            original = complete(model="vendor/fast", message="Question")
+            complete(model="vendor/fast", message="Later context")
+            complete(model="vendor/other", message="Question", persona="Answer briefly",
+                     thinking_level="xhigh", web_search=True, regenerate_job_id=original)
+            body = self.requests[-1][2]
+            self.assertEqual(body["model"], "vendor/other")
+            self.assertEqual(body["reasoning_effort"], "xhigh")
+            self.assertIn("Answer briefly", body["messages"][0]["content"])
+            self.assertIn("https://example.org", body["messages"][1]["content"])
+            self.assertEqual([message["content"] for message in body["messages"][2:]],
+                             ["Prior context", "answer", "Question"])
+            search.assert_called_once_with("Question", "search-test-key")
+
+    def test_failed_refresh_keeps_last_list_and_successful_empty_list_removes_it(self):
+        with self.app() as app, mock.patch("server.MODEL_REFRESH_INTERVAL", 0, create=True):
+            self.model_rows = [{"id": "vendor/new"}]
+            self.assertEqual(app.request("/v1/models/refresh", {})[1].get("direct_models"), ["vendor/new"])
+            self.model_status = 403
+            _, failed = app.request("/v1/models/refresh", {})
+            self.assertEqual(failed["direct_models"], ["vendor/new"])
+            self.assertEqual(failed["model_catalog_failures"], ["Direct"])
+            self.model_status, self.model_rows = 200, []
+            self.assertEqual(app.request("/v1/models/refresh", {})[1]["direct_models"], [])
 
     @staticmethod
     def headers(handler, status=200):

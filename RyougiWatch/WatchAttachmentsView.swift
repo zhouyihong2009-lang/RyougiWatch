@@ -121,7 +121,14 @@ struct WatchAttachmentsView: View {
                 NavigationLink {
                     AttachmentDetail(attachment: attachment, canSend: canSend, onSend: onSend)
                 } label: {
-                    Label(attachment.name, systemImage: "doc.text")
+                    Label {
+                        Text(verbatim: attachment.name)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    } icon: {
+                        Image(systemName: "doc.text")
+                    }
+                    .frame(minHeight: 44)
                 }
                 .swipeActions {
                     Button(role: .destructive) {
@@ -163,18 +170,35 @@ struct WatchAttachmentsView: View {
 
 struct ReceivedAttachmentView: View {
     let attachment: WatchAttachment
+    @State private var reading = false
     @State private var saved = false
     @State private var failure: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(attachment.name, systemImage: "doc.text")
-                .font(.caption.weight(.semibold))
+        VStack(alignment: .leading, spacing: 5) {
+            Label {
+                Text(verbatim: attachment.name)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            } icon: {
+                Image(systemName: "doc.text")
+            }
+            .font(.caption.weight(.semibold))
             Text(verbatim: attachment.text)
                 .font(.system(.caption, design: .monospaced))
                 .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
             if let failure {
                 Text(failure).font(.caption2).foregroundStyle(.red)
+            }
+            Button {
+                reading = true
+            } label: {
+                Label("打开阅读", systemImage: "book")
+            }
+            .font(.caption2)
+            .sheet(isPresented: $reading) {
+                NavigationStack { WatchTextReader(name: attachment.name, text: attachment.text) }
             }
             Button(saved ? "已保存" : "保存附件") {
                 do {
@@ -186,13 +210,22 @@ struct ReceivedAttachmentView: View {
                 }
             }
             .font(.caption2)
+            .frame(minHeight: 36)
             .disabled(saved)
             ShareLink(item: attachment, preview: SharePreview(attachment.name)) {
                 Label("分享附件", systemImage: "square.and.arrow.up")
             }
             .font(.caption2)
+            .frame(minHeight: 36)
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+        }
     }
 }
 
@@ -238,9 +271,14 @@ private struct AttachmentDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: attachment.text)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(verbatim: attachment.name)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                NavigationLink {
+                    WatchTextReader(name: attachment.name, text: attachment.text)
+                } label: {
+                    Label("打开阅读", systemImage: "book")
+                }
                 TextField("发送说明（可选）", text: $instruction)
                 if let failure {
                     Text(failure).font(.caption).foregroundStyle(.red)
@@ -258,6 +296,6 @@ private struct AttachmentDetail: View {
                 }
             }
         }
-        .navigationTitle(attachment.name)
+        .navigationTitle("附件详情")
     }
 }

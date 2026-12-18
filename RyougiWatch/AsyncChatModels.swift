@@ -60,6 +60,8 @@ struct AsyncChatJob: Codable, Equatable {
     let completedAt: Double?
     private let phase: String?
     let thinkingPreview: String?
+    let attachments: [AgentAttachment]?
+    let activity: [AgentActivity]?
 
     var progress: ChatProgress {
         if partialResult?.isEmpty == false { return .replying }
@@ -78,9 +80,32 @@ struct AsyncChatJob: Codable, Equatable {
         case partialResult = "partial_result"
         case errorCode = "error_code"
         case completedAt = "completed_at"
-        case phase
+        case phase, attachments, activity
         case thinkingPreview = "thinking_preview"
     }
+}
+
+struct AgentActivity: Codable, Equatable, Identifiable {
+    let id: String
+    let kind: String
+    let title: String
+    let detail: String?
+    let phase: String?
+}
+
+struct AgentExtension: Decodable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let kind: String
+    let available: Bool
+
+    var rowID: String { kind + ":" + id }
+}
+
+struct AgentExtensionInventory: Decodable {
+    let rows: [AgentExtension]
+    let pluginsComplete: Bool
+    let skillsComplete: Bool
 }
 
 struct BridgeHealth: Decodable, Equatable {
@@ -91,12 +116,20 @@ struct BridgeHealth: Decodable, Equatable {
     private let thinkingLevels: [String]?
     private let directModels: [String]?
     private let imageModels: [String]?
+    private let managedModels: [ManagedModel]?
+    private let directModelDetails: [ManagedModel]?
+    private let catalogFailures: [String]?
+    private let catalogCheckedAt: TimeInterval?
 
     private enum CodingKeys: String, CodingKey {
         case success, status, mode, capabilities
         case thinkingLevels = "thinking_levels"
         case directModels = "direct_models"
         case imageModels = "image_models"
+        case managedModels = "managed_models"
+        case directModelDetails = "direct_model_details"
+        case catalogFailures = "model_catalog_failures"
+        case catalogCheckedAt = "model_catalog_checked_at"
     }
 
     var supportsAsyncJobs: Bool {
@@ -108,11 +141,103 @@ struct BridgeHealth: Decodable, Equatable {
     }
 
     var supportedThinkingLevels: [ThinkingLevel] {
-        (thinkingLevels ?? []).compactMap(ThinkingLevel.init(rawValue:))
+        (thinkingLevels ?? []).map(ThinkingLevel.init(rawValue:))
     }
 
-    var supportedDirectModels: [String] { directModels ?? [] }
+    var supportedDirectModels: [String] { (directModels ?? []) + availableManagedModels.map(\.id) }
     var supportedImageModels: [String] { imageModels ?? [] }
+    var availableManagedModels: [ManagedModel] { managedModels ?? [] }
+    var supportsLiveModelCatalog: Bool { capabilities?.contains("live_model_catalog") == true }
+    var modelCatalogFailures: [String] { catalogFailures ?? [] }
+    var modelCatalogCheckedAt: Date? { catalogCheckedAt.map(Date.init(timeIntervalSince1970:)) }
+    func modelDetails(for id: String?) -> ManagedModel? {
+        guard let id else { return nil }
+        return (directModelDetails ?? []).first { $0.id == id } ?? availableManagedModels.first { $0.id == id }
+    }
+    var supportsManagedProviders: Bool { capabilities?.contains("managed_providers") == true }
+    var supportsAgentMode: Bool { capabilities?.contains("agent_mode") == true }
+    var supportsPersona: Bool { capabilities?.contains("direct_persona") == true }
+    var supportsManualEffort: Bool { capabilities?.contains("manual_reasoning_effort") == true }
+    var supportsBridgeWebSearch: Bool { capabilities?.contains("bridge_web_search") == true }
+    var supportsAgentFiles: Bool { capabilities?.contains("agent_file_attachments") == true }
+}
+
+struct ManagedModel: Decodable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let provider: String
+    let efforts: [String]
+    let vision: Bool
+}
+
+struct ProviderModel: Codable, Equatable, Identifiable {
+    var id = ""
+    var name = ""
+    var efforts: [String] = []
+    var vision = false
+}
+
+enum ProviderProtocol: String, Codable, CaseIterable, Identifiable {
+    case compatible, deepseek
+    var id: String { rawValue }
+    var title: String { self == .deepseek ? "DeepSeek" : "OpenAI 兼容" }
+    var efforts: [String] {
+        switch self {
+        case .compatible: return ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+        case .deepseek: return ["off", "low", "high", "max"]
+        }
+    }
+}
+
+struct ModelProvider: Codable, Equatable, Identifiable {
+    let id: String
+    var name: String
+    var url: String
+    var format: ProviderProtocol
+    var models: [ProviderModel]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, url, models
+        case format = "protocol"
+    }
+}
+
+struct ProviderDraft: Encodable {
+    let id: String?
+    let name: String
+    let url: String
+    let format: ProviderProtocol
+    let apiKey: String?
+    let models: [ProviderModel]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, url, models
+        case format = "protocol"
+        case apiKey = "api_key"
+    }
+}
+
+struct AgentAttachment: Codable, Equatable, Identifiable {
+    let id: UUID
+    let name: String
+    let size: Int
+
+    static var downloadDirectory: URL {
+        URL.applicationSupportDirectory.appendingPathComponent("AgentFiles", isDirectory: true)
+    }
+
+    var isValid: Bool {
+        !name.isEmpty && name == name.trimmingCharacters(in: .whitespacesAndNewlines) &&
+        name != "." && name != ".." && name.utf8.count <= 240 &&
+        !name.contains("/") && !name.contains("\\") &&
+        name.rangeOfCharacter(from: .controlCharacters) == nil &&
+        (0...10 * 1024 * 1024).contains(size)
+    }
+
+    func localURL(in directory: URL) -> URL? {
+        guard isValid else { return nil }
+        return directory.appendingPathComponent(id.uuidString, isDirectory: true).appendingPathComponent(name)
+    }
 }
 
 struct DeepDiagnosticsResponse: Decodable, Equatable {

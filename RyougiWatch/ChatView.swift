@@ -19,7 +19,399 @@ private func modelDisplayName(_ id: String) -> String {
     }
 }
 
-private extension ThemeAccent {
+private struct AgentAttachmentRow: View {
+    let file: AgentAttachment
+    let jobID: UUID
+    @State private var saved = false
+    @State private var loading = false
+    @State private var error: String?
+    @State private var preview: CGImage?
+    @State private var readerPresented = false
+    @State private var photoPresented = false
+
+    private var localURL: URL? {
+        file.localURL(in: AgentAttachment.downloadDirectory)
+    }
+
+    private var isImage: Bool {
+        guard let localURL else { return false }
+        return UTType(filenameExtension: localURL.pathExtension)?.conforms(to: .image) == true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let preview {
+                Button {
+                    photoPresented = true
+                } label: {
+                    Image(decorative: preview, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 125)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("查看照片")
+                .sheet(isPresented: $photoPresented) {
+                    ScrollView {
+                        Image(decorative: preview, scale: 1)
+                            .resizable()
+                            .scaledToFit()
+                            .accessibilityLabel(file.name)
+                    }
+                }
+            }
+            Label {
+                Text(verbatim: file.name).fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: isImage ? "photo" : "doc")
+            }
+            .font(.subheadline.weight(.medium))
+            Text(file.size.formatted(.byteCount(style: .file)))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            if let localURL {
+                if saved {
+                    if WatchTextReader.supports(localURL) {
+                        Button {
+                            readerPresented = true
+                        } label: {
+                            Label("打开阅读", systemImage: "book")
+                        }
+                        .sheet(isPresented: $readerPresented) {
+                            NavigationStack { WatchTextReader(url: localURL) }
+                        }
+                    }
+                    ShareLink(item: localURL, preview: SharePreview(file.name)) {
+                        Label("分享文件", systemImage: "square.and.arrow.up")
+                    }
+                    Button("移除本地副本") {
+                        do {
+                            try FileManager.default.removeItem(at: localURL.deletingLastPathComponent())
+                            error = nil
+                            saved = false
+                            preview = nil
+                        } catch {
+                            self.error = "无法移除本地文件。"
+                        }
+                    }
+                    .font(.caption2)
+                } else {
+                    Button {
+                        Task { await download(to: localURL) }
+                    } label: {
+                        if loading { ProgressView("下载中") }
+                        else {
+                            Label(WatchTextReader.supports(localURL) ? "下载并阅读" : "下载到手表",
+                                  systemImage: "arrow.down.circle")
+                        }
+                    }
+                    .disabled(loading)
+                }
+            }
+            if let error { Text(error).font(.caption2).foregroundStyle(.red) }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ChatStyle.raisedFill, in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10).strokeBorder(ChatStyle.hairline, lineWidth: 0.5)
+        }
+        .task {
+            guard let localURL else { return }
+            saved = FileManager.default.fileExists(atPath: localURL.path)
+            if saved { loadPreview(localURL) }
+            else if isImage && error == nil { await download(to: localURL, openText: false) }
+        }
+    }
+
+    private func download(to url: URL, openText: Bool = true) async {
+        guard !loading else { return }
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            try await OpenClawClient().downloadAttachment(file, jobID: jobID, to: url)
+            saved = true
+            loadPreview(url)
+            if openText && WatchTextReader.supports(url) { readerPresented = true }
+        } catch {
+            if !Task.isCancelled {
+                self.error = (error as? OpenClawClient.TransferError)?.errorDescription ?? "下载失败，请重试。"
+            }
+        }
+    }
+
+    private func loadPreview(_ url: URL) {
+        guard isImage else { return }
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            preview = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 704
+            ] as CFDictionary)
+        }
+        if preview == nil { error = "无法在手表预览这张照片。" }
+    }
+}
+
+private struct ProvidersView: View {
+    let enabled: Bool
+    let onChange: () async -> Void
+    @State private var token = ""
+    @State private var providers: [ModelProvider]?
+    @State private var busy = false
+    @State private var error: String?
+
+    private var admin: String { token.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        List {
+            if !enabled {
+                Text("当前 Bridge 未启用供应商管理。更新 Bridge 并设置独立的管理令牌后重试。")
+                    .font(.footnote)
+            } else if let providers {
+                ForEach(providers) { provider in
+                    NavigationLink {
+                        ProviderEditor(provider: provider, admin: admin, onChange: refresh)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: provider.name)
+                            Text("\(provider.models.count) 个模型").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                NavigationLink {
+                    ProviderEditor(provider: nil, admin: admin, onChange: refresh)
+                } label: {
+                    Label("添加供应商", systemImage: "plus.circle")
+                }
+                Button("锁定管理") {
+                    providersReset()
+                }
+            } else {
+                Section {
+                    SecureField("管理令牌", text: $token)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button {
+                        Task { await refresh() }
+                    } label: {
+                        if busy { ProgressView() }
+                        else { Text("解锁") }
+                    }
+                    .disabled(admin.utf8.count < 32 || busy)
+                } footer: {
+                    Text("使用 Bridge 管理员提供的令牌。它与配对令牌不同，本页不会保存它。")
+                }
+            }
+            if let error { Text(error).font(.caption2).foregroundStyle(.red) }
+        }
+        .navigationTitle("模型供应商")
+    }
+
+    private func providersReset() {
+        providers = nil
+        token = ""
+        error = nil
+    }
+
+    private func refresh() async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            providers = try await OpenClawClient().listProviders(admin: admin)
+            await onChange()
+        } catch {
+            self.error = (error as? OpenClawClient.TransferError)?.errorDescription ?? "无法连接供应商管理。"
+        }
+    }
+}
+
+private struct ProviderEditor: View {
+    let provider: ModelProvider?
+    let admin: String
+    let onChange: () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var url: String
+    @State private var format: ProviderProtocol
+    @State private var models: [ProviderModel]
+    @State private var apiKey = ""
+    @State private var discovered: [ProviderModel] = []
+    @State private var showDiscovery = false
+    @State private var confirmDelete = false
+    @State private var busy = false
+    @State private var error: String?
+
+    init(provider: ModelProvider?, admin: String, onChange: @escaping () async -> Void) {
+        self.provider = provider
+        self.admin = admin
+        self.onChange = onChange
+        _name = State(initialValue: provider?.name ?? "")
+        _url = State(initialValue: provider?.url ?? "")
+        _format = State(initialValue: provider?.format ?? .compatible)
+        _models = State(initialValue: provider?.models ?? [])
+    }
+
+    private var draft: ProviderDraft {
+        ProviderDraft(id: provider?.id, name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                      url: url.trimmingCharacters(in: .whitespacesAndNewlines), format: format,
+                      apiKey: apiKey.isEmpty ? nil : apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                      models: models)
+    }
+
+    var body: some View {
+        List {
+            Section("连接") {
+                TextField("供应商名称", text: $name)
+                Picker("接口", selection: $format) {
+                    ForEach(ProviderProtocol.allCases) { format in Text(format.title).tag(format) }
+                }
+                TextField("HTTPS API 地址", text: $url)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField(provider == nil ? "API Key" : "API Key（留空保留）", text: $apiKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            Section("模型") {
+                ForEach(models.indices, id: \.self) { index in
+                    NavigationLink {
+                        ProviderModelEditor(model: $models[index], format: format)
+                    } label: {
+                        Text(verbatim: models[index].name.isEmpty
+                             ? (models[index].id.isEmpty ? "新模型" : models[index].id) : models[index].name)
+                    }
+                }
+                .onDelete { models.remove(atOffsets: $0) }
+                Button("手动添加模型") { models.append(ProviderModel()) }
+                    .disabled(models.count >= 32)
+                Button("读取上游模型") { Task { await discover() } }
+                    .disabled(busy || !draft.url.hasPrefix("https://"))
+            }
+            Section {
+                if busy { ProgressView() }
+                if let error { Text(error).font(.caption2).foregroundStyle(.red) }
+                Button("保存供应商") { Task { await save() } }
+                    .disabled(busy || draft.name.isEmpty || !draft.url.hasPrefix("https://") ||
+                              models.isEmpty || models.contains { $0.id.isEmpty })
+                if provider != nil {
+                    Button("删除供应商", role: .destructive) { confirmDelete = true }
+                        .disabled(busy)
+                }
+            }
+        }
+        .navigationTitle(provider == nil ? "添加供应商" : "编辑供应商")
+        .onChange(of: format) { selected in
+            for index in models.indices { models[index].efforts.removeAll { !selected.efforts.contains($0) } }
+        }
+        .sheet(isPresented: $showDiscovery) {
+            NavigationStack {
+                List(discovered) { model in
+                    Button {
+                        if let index = models.firstIndex(where: { $0.id == model.id }) {
+                            models[index].efforts = model.efforts.isEmpty ? models[index].efforts : model.efforts
+                            models[index].vision = models[index].vision || model.vision
+                        } else if models.count < 32 {
+                            models.append(model)
+                        }
+                        showDiscovery = false
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(verbatim: model.id)
+                            Text(model.efforts.isEmpty ? "未声明推理档位" : model.efforts.joined(separator: " · "))
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(models.count >= 32 && !models.contains { $0.id == model.id })
+                }
+                .navigationTitle("选择模型")
+            }
+        }
+        .confirmationDialog("删除供应商及其 API Key？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除", role: .destructive) { Task { await delete() } }
+        }
+    }
+
+    private func discover() async {
+        await perform {
+            discovered = try await OpenClawClient().discoverModels(draft, admin: admin)
+            if discovered.isEmpty { error = "上游没有列出模型。你仍可手动添加。" }
+            else { showDiscovery = true }
+        }
+    }
+
+    private func save() async {
+        await perform {
+            _ = try await OpenClawClient().saveProvider(draft, admin: admin)
+            apiKey = ""
+            await onChange()
+            dismiss()
+        }
+    }
+
+    private func delete() async {
+        guard let provider else { return }
+        await perform {
+            try await OpenClawClient().deleteProvider(provider.id, admin: admin)
+            apiKey = ""
+            await onChange()
+            dismiss()
+        }
+    }
+
+    private func perform(_ operation: () async throws -> Void) async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do { try await operation() }
+        catch {
+            self.error = (error as? OpenClawClient.TransferError)?.errorDescription ?? "操作失败，请检查 Bridge 连接。"
+        }
+    }
+}
+
+private struct ProviderModelEditor: View {
+    @Binding var model: ProviderModel
+    let format: ProviderProtocol
+
+    var body: some View {
+        List {
+            Section("模型") {
+                TextField("上游模型 ID", text: $model.id)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("显示名称（可选）", text: $model.name)
+                Toggle("支持图片输入", isOn: $model.vision)
+            }
+            Section {
+                ForEach(format.efforts, id: \.self) { level in
+                    Toggle(isOn: Binding(
+                        get: { model.efforts.contains(level) },
+                        set: { enabled in
+                            model.efforts.removeAll { $0 == level }
+                            if enabled { model.efforts.append(level) }
+                        }
+                    )) {
+                        Text(verbatim: level)
+                    }
+                }
+            } header: {
+                Text("上游支持的推理档位")
+            } footer: {
+                Text("只勾选供应商明确支持的档位。未勾选时，不向上游发送推理参数。")
+            }
+        }
+        .navigationTitle("编辑模型")
+    }
+}
+
+extension ThemeAccent {
     var color: Color {
         switch self {
         case .crimson: return Color(red: 1, green: 0.45, blue: 0.49)
@@ -31,16 +423,48 @@ private extension ThemeAccent {
     }
 
     var surface: Color { color.opacity(0.12) }
+    var outline: Color { color.opacity(0.24) }
+}
+
+private enum ChatStyle {
+    static let pageInset: CGFloat = 4
+    static let contentSpacing: CGFloat = 10
+    static let bubbleRadius: CGFloat = 15
+    static let controlRadius: CGFloat = 15
+    static let controlFill = Color(white: 0.13)
+    static let raisedFill = Color.white.opacity(0.055)
+    static let hairline = Color.white.opacity(0.08)
+    static let disabledText = Color.white.opacity(0.68)
+}
+
+private struct ComposerSendButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.78 : 1)
+    }
+}
+
+private struct ChatInitialScrollAnchor: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(watchOS 11.0, *) {
+            content.defaultScrollAnchor(.bottom, for: .initialOffset)
+        } else {
+            content
+        }
+    }
 }
 
 struct ChatView: View {
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject private var preferences: WatchPreferences
+    @StateObject private var agentModel: ChatViewModel
     @State private var selectedPage = 1
+    @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var notificationManager: NotificationManager
 
     init(viewModel: ChatViewModel) {
         self.viewModel = viewModel
         self.preferences = viewModel.preferences
+        _agentModel = StateObject(wrappedValue: ChatViewModel(preferences: viewModel.preferences, agentMode: true))
     }
 
     var body: some View {
@@ -51,12 +475,37 @@ struct ChatView: View {
                 HistoryPage(viewModel: viewModel, preferences: preferences, selectedPage: $selectedPage)
                     .tag(0)
 
-                ChatPage(viewModel: viewModel, preferences: viewModel.preferences, live: viewModel.live)
+                ChatPage(viewModel: viewModel, preferences: viewModel.preferences, live: viewModel.live,
+                         openAgent: { selectedPage = 2 })
                     .tag(1)
+
+                Group {
+                    if preferences.agentEnabled {
+                        ChatPage(viewModel: agentModel, preferences: preferences, live: agentModel.live)
+                    } else {
+                        AgentModeGate(preferences: preferences)
+                    }
+                }
+                .tag(2)
             }
             .tabViewStyle(.page)
         }
         .tint(preferences.themeAccent.color)
+        .task {
+            agentModel.attach(notificationManager: notificationManager)
+            agentModel.handleScenePhaseBecameActive()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { agentModel.handleScenePhaseBecameActive() }
+            else { agentModel.handleScenePhaseBecameInactive() }
+        }
+        .onChange(of: notificationManager.pendingDeepLink) { deepLink in
+            guard let deepLink, agentModel.conversations.contains(where: { $0.id == deepLink.conversationID }) else { return }
+            preferences.agentEnabled = true
+            agentModel.handleNotificationDeepLink(deepLink)
+            selectedPage = 2
+            notificationManager.consumeDeepLink()
+        }
     }
 }
 
@@ -64,11 +513,15 @@ private struct ChatPage: View {
     @ObservedObject var viewModel: ChatViewModel
     @ObservedObject var preferences: WatchPreferences
     @ObservedObject var live: LiveChat
+    var openAgent: (() -> Void)? = nil
     @State private var isComposerPresented = false
     @State private var selectedError: AppRequestError?
     @State private var selectedThinkingSummary: String?
+    @State private var regenerating: Message?
+    @State private var agentReady = false
 
     private let bottomID = "chat-bottom"
+    private let measuredRecentMessageCount = 4
 
     var body: some View {
         let showsLiveReply = preferences.replyDisplay != .complete && viewModel.isDisplayingLiveReply
@@ -78,101 +531,125 @@ private struct ChatPage: View {
             Color.black.ignoresSafeArea()
 
             ScrollViewReader { proxy in
-                VStack(spacing: 6) {
+                VStack(spacing: 8) {
+                    if viewModel.agentMode {
+                        AgentToolbar(viewModel: viewModel, preferences: preferences, ready: $agentReady)
+                    }
                     if viewModel.serverMode == .legacy {
-                        Text("Legacy Server Mode")
-                            .font(.system(size: 9, weight: .semibold))
+                        Label("Legacy Server Mode", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption2.weight(.semibold))
                             .foregroundStyle(.yellow)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.yellow.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, ChatStyle.pageInset)
                     }
 
                     ScrollView {
-                        LazyVStack(spacing: 9) {
+                        VStack(spacing: ChatStyle.contentSpacing) {
                             if messages.isEmpty {
-                                EmptyConversationView(accent: preferences.themeAccent)
+                                if viewModel.agentMode {
+                                    Text("交给 OpenClaw 的任务")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, minHeight: 50)
+                                } else {
+                                    EmptyConversationView(accent: preferences.themeAccent)
+                                }
                             }
 
-                            ForEach(messages) { message in
-                                let requestError = viewModel.error(for: message)
-                                let hasNewReply = message.id == viewModel.replyToRevealID
-                                MessageRow(
-                                    message: message,
-                                    startsTyping: message.id == liveReplyID || hasNewReply,
-                                    replyDisplay: preferences.replyDisplay,
-                                    typingSpeed: preferences.typingSpeed,
-                                    textSize: preferences.chatTextSize,
-                                    accent: preferences.themeAccent,
-                                    error: requestError,
-                                    canRetry: !viewModel.isSending && (requestError?.isRetryable ?? true),
-                                    onRetry: {
-                                        viewModel.retry(messageID: message.id)
-                                    },
-                                    onShowDetails: {
-                                        selectedError = viewModel.diagnosticError(for: message)
-                                    }
-                                )
-                                .equatable()
-                                .id(message.id)
-                                .onAppear {
-                                    if hasNewReply { viewModel.replyRevealDidStart(message.id) }
-                                }
-                                .onChange(of: hasNewReply) { isNew in
-                                    if isNew { viewModel.replyRevealDidStart(message.id) }
+                            if messages.count > measuredRecentMessageCount {
+                                LazyVStack(spacing: ChatStyle.contentSpacing) {
+                                    messageRows(messages.dropLast(measuredRecentMessageCount), liveReplyID: liveReplyID)
                                 }
                             }
+                            // Measure the visible end of history before anchoring the scroll view.
+                            messageRows(messages.suffix(measuredRecentMessageCount), liveReplyID: liveReplyID)
 
                             if viewModel.isSending,
                                viewModel.pendingRequest?.conversationID == viewModel.activeConversationID {
-                                VStack(alignment: .leading, spacing: 3) {
+                                VStack(alignment: .leading, spacing: 5) {
                                     Label(
                                         live.progress.title(direct: viewModel.pendingRequest?.directModel != nil),
                                         systemImage: live.progress == .reconnecting ? "arrow.clockwise" : "waveform"
                                     )
                                     .foregroundStyle(.secondary)
-                                    if preferences.showThinkingSummary, let preview = live.thinkingPreview {
+                                    if viewModel.agentMode {
+                                        AgentActivityView(activity: live.activity, summary: live.thinkingPreview)
+                                    } else if preferences.showThinkingSummary, let preview = live.thinkingPreview {
                                         Button {
                                             selectedThinkingSummary = preview
                                         } label: {
-                                            Label("思考摘要", systemImage: "text.bubble")
+                                            Label("查看思考摘要", systemImage: "text.bubble")
+                                                .foregroundStyle(preferences.themeAccent.color)
                                         }
                                         .buttonStyle(.plain)
+                                        .frame(minHeight: 32)
                                     }
                                 }
-                                .font(.caption2)
+                                .font(.caption2.weight(.medium))
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 7)
+                                .background(ChatStyle.raisedFill, in: RoundedRectangle(cornerRadius: 10))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .strokeBorder(ChatStyle.hairline, lineWidth: 0.5)
+                                }
                             }
 
                             Color.clear.frame(height: 1).id(bottomID)
                         }
-                        .padding(.horizontal, 3)
+                        .padding(.horizontal, ChatStyle.pageInset)
                     }
+                    .modifier(ChatInitialScrollAnchor())
+                    .clipped()
+                    .onAppear {
+                        if #unavailable(watchOS 11.0) {
+                            scrollToBottom(proxy, animated: false)
+                        }
+                    }
+                    .onChange(of: messages.count) { _ in
+                        scrollToBottom(proxy, animated: true)
+                    }
+                    .onChange(of: viewModel.isSending) { _ in
+                        scrollToBottom(proxy, animated: true)
+                    }
+                    .id(viewModel.activeConversationID)
 
-                    Button {
-                        isComposerPresented = true
-                    } label: {
-                        Label("发消息", systemImage: "mic.fill")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.black)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(preferences.themeAccent.color, in: Capsule())
+                    HStack(spacing: 6) {
+                        composerButton
+                        if let openAgent {
+                            Button(action: openAgent) {
+                                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(preferences.themeAccent.color)
+                                    .frame(width: 42, height: 44)
+                                    .background(ChatStyle.controlFill, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("打开 RyougiCodex")
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(viewModel.isSending)
-                    .opacity(viewModel.isSending ? 0.45 : 1)
-                    .accessibilityHint("打开 Apple Watch 系统输入，可使用听写")
+                    .padding(.horizontal, 2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .sheet(isPresented: $isComposerPresented) {
-                    ComposerView(accent: preferences.themeAccent) { text, requestAttachment, photo in
+                    ComposerView(accent: preferences.themeAccent) { text, attachment, photo in
                         isComposerPresented = false
-                        if requestAttachment {
+                        switch attachment {
+                        case .text:
                             viewModel.send(text + "\n\n" + WatchAttachment.requestFormat, useOpenClaw: true, photo: photo)
-                        } else {
+                        case .agent:
+                            viewModel.send(text + "\n\n请将实际文件作为附件发回，不要只回复路径或链接。", useOpenClaw: true)
+                        case .none:
                             viewModel.send(text, photo: photo)
                         }
                     }
+                }
+                .sheet(item: $regenerating) { reply in
+                    RegenerateReplyView(viewModel: viewModel, preferences: preferences, reply: reply)
                 }
                 .sheet(item: $selectedError) { error in
                     ErrorDetailView(error: error)
@@ -191,13 +668,53 @@ private struct ChatPage: View {
                         .navigationTitle("思考摘要")
                     }
                 }
-                .onAppear { scrollToBottom(proxy, animated: false) }
-                .onChange(of: messages.count) { _ in
-                    scrollToBottom(proxy, animated: true)
-                }
-                .onChange(of: viewModel.isSending) { _ in
-                    scrollToBottom(proxy, animated: true)
-                }
+            }
+        }
+    }
+
+    private var composerButton: some View {
+        Button {
+            isComposerPresented = true
+        } label: {
+            Label(viewModel.agentMode ? "交代任务" : "发消息", systemImage: viewModel.agentMode ? "arrow.up" : "mic.fill")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.black)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(preferences.themeAccent.color, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(viewModel.isSending || (viewModel.agentMode && !agentReady))
+        .opacity(viewModel.isSending || (viewModel.agentMode && !agentReady) ? 0.45 : 1)
+        .accessibilityHint("打开 Apple Watch 系统输入，可使用听写")
+    }
+
+    private func messageRows(_ messages: ArraySlice<Message>, liveReplyID: UUID?) -> some View {
+        ForEach(messages) { message in
+            let requestError = viewModel.error(for: message)
+            let hasNewReply = message.id == viewModel.replyToRevealID
+            MessageRow(
+                message: message,
+                startsTyping: message.id == liveReplyID || hasNewReply,
+                replyDisplay: preferences.replyDisplay,
+                typingSpeed: preferences.typingSpeed,
+                textSize: preferences.chatTextSize,
+                accent: preferences.themeAccent,
+                error: requestError,
+                canRetry: !viewModel.agentMode && !viewModel.isSending && (requestError?.isRetryable ?? true),
+                canRegenerate: (!viewModel.agentMode || agentReady) && !viewModel.isSending && !hasNewReply && message.id != liveReplyID &&
+                    viewModel.originalQuestion(for: message) != nil,
+                agentMode: viewModel.agentMode,
+                onRegenerate: { regenerating = message },
+                onRetry: { viewModel.retry(messageID: message.id) },
+                onShowDetails: { selectedError = viewModel.diagnosticError(for: message) }
+            )
+            .equatable()
+            .id(message.id)
+            .onAppear {
+                if hasNewReply { viewModel.replyRevealDidStart(message.id) }
+            }
+            .onChange(of: hasNewReply) { isNew in
+                if isNew { viewModel.replyRevealDidStart(message.id) }
             }
         }
     }
@@ -227,6 +744,7 @@ private struct HistoryPage: View {
                     selectedPage = 1
                 } label: {
                     Label("新对话", systemImage: "square.and.pencil")
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(preferences.themeAccent.color)
                 }
                 .disabled(viewModel.isSending)
@@ -317,6 +835,9 @@ private struct HistoryPage: View {
 
     private func preview(for conversation: Conversation) -> String {
         guard let message = conversation.messages.last else { return "空对话" }
+        if message.text.isEmpty, let attachments = message.attachments, !attachments.isEmpty {
+            return "收到 \(attachments.count) 个附件"
+        }
         return message.text
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
@@ -328,7 +849,10 @@ private struct WatchSettingsView: View {
     let viewModel: ChatViewModel
     @ObservedObject var preferences: WatchPreferences
     @EnvironmentObject private var notificationManager: NotificationManager
+    @Environment(\.scenePhase) private var scenePhase
     @State private var health: BridgeHealth?
+    @State private var refreshingModels = false
+    @State private var modelRefreshFailed = false
 
     var body: some View {
         List {
@@ -374,26 +898,71 @@ private struct WatchSettingsView: View {
                 if !models.isEmpty || preferences.directModel != nil {
                     Picker("回复模型", selection: $preferences.directModel) {
                         Text("OpenClaw").tag(Optional<String>.none)
-                        ForEach(models, id: \.self) { model in
-                            Text(verbatim: modelDisplayName(model)).tag(Optional(model))
+                        ForEach(models.filter { id in health?.availableManagedModels.contains { $0.id == id } != true }, id: \.self) { model in
+                            let name = health?.modelDetails(for: model)?.name ?? model
+                            Text(verbatim: name == model ? modelDisplayName(model) : name).tag(Optional(model))
+                        }
+                        ForEach(health?.availableManagedModels ?? []) { model in
+                            Text(verbatim: "\(model.name) · \(model.provider)").tag(Optional(model.id))
                         }
                         if let saved = preferences.directModel, !models.contains(saved) {
                             Text("\(modelDisplayName(saved))（不可用）").tag(Optional(saved))
                         }
                     }
                 }
-                if preferences.directModel == nil, let thinkingLevels = health?.supportedThinkingLevels,
-                   thinkingLevels.count > 1 {
+                if let id = preferences.directModel, let model = health?.modelDetails(for: id) {
+                    ModelEffortPicker(model: model, preferences: preferences, manual: health?.supportsManualEffort == true)
+                } else if preferences.directModel == nil, let levels = health?.supportedThinkingLevels, !levels.isEmpty {
                     Picker("思考强度", selection: Binding(
-                        get: { thinkingLevels.contains(preferences.thinkingLevel) ? preferences.thinkingLevel : .off },
+                        get: { levels.contains(preferences.thinkingLevel) ? preferences.thinkingLevel : levels[0] },
                         set: { preferences.thinkingLevel = $0 }
                     )) {
-                        ForEach(thinkingLevels, id: \.self) { level in
-                            Text(level.title).tag(level)
-                        }
+                        ForEach(levels, id: \.self) { level in Text(level.title).tag(level) }
                     }
-                } else if preferences.directModel == nil {
+                } else {
                     LabeledContent("思考强度", value: health == nil ? "等待连接" : "当前不可用")
+                }
+                NavigationLink {
+                    PersonaSettingsView(preferences: preferences)
+                } label: {
+                    Label("角色设定", systemImage: "person.text.rectangle")
+                }
+                Toggle("Bridge 联网搜索", isOn: $preferences.bridgeWebSearch)
+                    .disabled(health?.supportsBridgeWebSearch != true && !preferences.bridgeWebSearch)
+                Text(health?.supportsBridgeWebSearch == true
+                     ? "开启后，Bridge 会把本轮问题发给服务端配置的搜索引擎，并把结果交给模型。"
+                     : "需在 Bridge 上配置搜索来源。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Button {
+                    Task { await refreshModels() }
+                } label: {
+                    if refreshingModels {
+                        Label("正在刷新…", systemImage: "hourglass")
+                    } else {
+                        Label("刷新模型", systemImage: "arrow.clockwise")
+                    }
+                }
+                .disabled(refreshingModels)
+                if modelRefreshFailed {
+                    Text("模型列表未更新，保留已有选项。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if let failures = health?.modelCatalogFailures, !failures.isEmpty {
+                    Text("\(failures.joined(separator: "、")) 未更新，保留已有选项。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if let checkedAt = health?.modelCatalogCheckedAt {
+                    Text("上次同步 \(checkedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                NavigationLink {
+                    ProvidersView(enabled: health?.supportsManagedProviders == true) {
+                        await refreshModels()
+                    }
+                } label: {
+                    Label("模型供应商", systemImage: "server.rack")
                 }
                 Toggle("显示思考摘要", isOn: $preferences.showThinkingSummary)
             } header: {
@@ -427,13 +996,35 @@ private struct WatchSettingsView: View {
             }
         }
         .navigationTitle("设置")
-        .task {
-            health = try? await viewModel.bridgeHealth(refresh: true)
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await refreshModels()
+            while !Task.isCancelled, health?.supportsLiveModelCatalog == true {
+                do { try await Task.sleep(for: .seconds(45)) }
+                catch { break }
+                await refreshModels()
+            }
         }
         .onChange(of: preferences.replyNotificationsEnabled) { enabled in
             if enabled {
                 Task { await notificationManager.configureForLaunch() }
             }
+        }
+    }
+
+    private func refreshModels() async {
+        guard !refreshingModels, !Task.isCancelled else { return }
+        refreshingModels = true
+        defer { refreshingModels = false }
+        do {
+            let current = try await viewModel.bridgeHealth(refresh: true)
+            if health == nil || !current.supportsLiveModelCatalog { health = current }
+            if current.supportsLiveModelCatalog {
+                health = try await viewModel.refreshModelCatalog()
+            }
+            modelRefreshFailed = false
+        } catch {
+            if !Task.isCancelled { modelRefreshFailed = true }
         }
     }
 }
@@ -442,6 +1033,8 @@ private struct BridgePairingView: View {
     @State private var baseURL: String
     @State private var token = ""
     @State private var saveFailed = false
+    @State private var testing = false
+    @State private var testResult: String?
     @Environment(\.dismiss) private var dismiss
 
     init() {
@@ -450,13 +1043,18 @@ private struct BridgePairingView: View {
 
     var body: some View {
         List {
+            Section("配对凭据") {
+                Text("Bridge 令牌是手表访问你的 Bridge 的配对密钥。它用于聊天、读取任务状态和下载附件，保存在手表钥匙串。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section("Bridge 地址") {
                 TextField("https://bridge.example.com", text: $baseURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
             Section {
-                SecureField("Bridge Token", text: $token)
+                SecureField("Bridge 令牌", text: $token)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Button("保存") {
@@ -468,10 +1066,24 @@ private struct BridgePairingView: View {
                 }
                 .disabled(!AppConfiguration.canSaveBridgeURL(baseURL)
                     || !AppConfiguration.canSaveBridgeToken(token))
+                Button("验证已保存的配对") {
+                    testing = true
+                    Task {
+                        defer { testing = false }
+                        do {
+                            _ = try await OpenClawClient().deepDiagnostics()
+                            testResult = "配对正常"
+                        } catch {
+                            testResult = "验证失败，请检查地址和令牌。"
+                        }
+                    }
+                }
+                .disabled(testing || AppConfiguration.bridgeToken == nil)
+                if let testResult { Text(testResult).font(.caption2).foregroundStyle(.secondary) }
             } footer: {
                 Text(saveFailed
                     ? "配置未保存。请检查地址并重试。"
-                    : "地址保存在本机；Token 存入钥匙串。请输入你自己的 Bridge 配置。")
+                    : "更换令牌时，先更新服务器的 BRIDGE_TOKEN，再在手表保存新令牌。")
             }
         }
         .navigationTitle("Bridge 配对")
@@ -491,9 +1103,9 @@ private struct ThemePickerView: View {
                     Text("今天想聊些什么？")
                         .font(.body)
                     Label("发消息", systemImage: "mic.fill")
-                        .font(.caption.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(.black)
-                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(preferences.themeAccent.color, in: Capsule())
                 }
                 .padding(.vertical, 6)
@@ -519,7 +1131,7 @@ private struct ThemePickerView: View {
                                     .foregroundStyle(accent.color)
                             }
                         }
-                        .frame(minHeight: 36)
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -541,6 +1153,9 @@ private struct MessageRow: View, Equatable {
     let accent: ThemeAccent
     let error: AppRequestError?
     let canRetry: Bool
+    let canRegenerate: Bool
+    let agentMode: Bool
+    let onRegenerate: () -> Void
     let onRetry: () -> Void
     let onShowDetails: () -> Void
     @ScaledMetric(relativeTo: .body) private var largerSize = 20.0
@@ -550,7 +1165,8 @@ private struct MessageRow: View, Equatable {
         lhs.message == rhs.message && lhs.startsTyping == rhs.startsTyping &&
             lhs.replyDisplay == rhs.replyDisplay && lhs.typingSpeed == rhs.typingSpeed &&
             lhs.textSize == rhs.textSize && lhs.accent == rhs.accent &&
-            lhs.error == rhs.error && lhs.canRetry == rhs.canRetry
+            lhs.error == rhs.error && lhs.canRetry == rhs.canRetry &&
+            lhs.canRegenerate == rhs.canRegenerate && lhs.agentMode == rhs.agentMode
     }
 
     private var messageFont: Font {
@@ -562,12 +1178,12 @@ private struct MessageRow: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(message.role == .user ? "你" : "两仪式")
-                    .foregroundStyle(message.role == .user ? Color.secondary : accent.color)
+                Text(message.role == .user ? "你" : agentMode ? "RyougiCodex" : "两仪式")
+                    .foregroundStyle(message.role == .user ? Color.white.opacity(0.68) : accent.color)
                 Spacer(minLength: 4)
-                if message.role == .assistant && !startsTyping {
+                if message.role == .assistant && !startsTyping && !message.text.isEmpty {
                     ShareLink(item: ReplyFile(text: message.text), preview: SharePreview("回复.txt")) {
                         Image(systemName: "square.and.arrow.up")
                             .frame(minWidth: 40, minHeight: 36)
@@ -584,7 +1200,12 @@ private struct MessageRow: View, Equatable {
                 ChatPhotoPreview(data: photo)
             }
 
-            Group {
+            if agentMode {
+                AgentActivityView(activity: message.activity ?? [], summary: message.thinkingPreview)
+            }
+
+            if !message.text.isEmpty {
+                Group {
                 if replyDisplay == .typewriter && message.role == .assistant {
                     MessageText(text: message.text, startsTyping: startsTyping, speed: typingSpeed)
                 } else if message.role == .assistant && !startsTyping {
@@ -598,6 +1219,23 @@ private struct MessageRow: View, Equatable {
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let job = message.jobID, let attachments = message.attachments {
+                ForEach(attachments) { file in
+                    AgentAttachmentRow(file: file, jobID: job)
+                }
+            }
+
+            if canRegenerate {
+                Button(action: onRegenerate) {
+                    Label("重新回复", systemImage: "arrow.clockwise")
+                        .font(.caption2.weight(.semibold))
+                        .frame(minHeight: 32)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(accent.color)
+            }
 
             if message.role == .user && message.deliveryState == .failed {
                 VStack(alignment: .leading, spacing: 3) {
@@ -630,11 +1268,20 @@ private struct MessageRow: View, Equatable {
                 }
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 9)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(message.role == .user ? Color(white: 0.14) : accent.surface,
-                    in: RoundedRectangle(cornerRadius: 15))
+        .background(
+            message.role == .user ? Color(white: 0.15) : accent.surface,
+            in: RoundedRectangle(cornerRadius: ChatStyle.bubbleRadius)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: ChatStyle.bubbleRadius)
+                .strokeBorder(
+                    message.role == .user ? ChatStyle.hairline : accent.outline,
+                    lineWidth: 0.5
+                )
+        }
     }
 }
 
@@ -674,10 +1321,15 @@ private struct FormattedReply: View {
                                 }
                                 Text(verbatim: code)
                                     .font(.system(.caption, design: .monospaced))
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(6)
-                            .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 7))
+                            .padding(7)
+                            .background(ChatStyle.raisedFill, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(ChatStyle.hairline, lineWidth: 0.5)
+                            }
                         case .formula(let value):
                             FormulaView(source: value)
                         case .attachment(let attachment):
@@ -743,45 +1395,130 @@ enum ReplyBlock: Equatable {
     }
 }
 
-private struct FormulaView: View {
-    let source: String
+enum FormulaPart: Equatable {
+    case text(String)
+    indirect case fraction([FormulaPart], [FormulaPart])
+    indirect case script([FormulaPart], raised: Bool)
 
-    var body: some View {
-        Group {
-            if let parts = source.wholeMatch(of: #/\\frac\{([^{}]+)\}\{([^{}]+)\}/#) {
-                VStack(spacing: 2) {
-                    Text(verbatim: Self.symbols(String(parts.1)))
-                    Divider()
-                    Text(verbatim: Self.symbols(String(parts.2)))
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text(verbatim: Self.symbols(source))
-            }
-        }
-        .font(.system(.body, design: .serif))
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 3)
+    static func parse(_ source: String) -> [Self] {
+        var input = source[...]
+        return parse(&input, depth: 0, grouped: false)
     }
 
-    private static func symbols(_ source: String) -> String {
-        let commands = [
-            "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "theta": "θ",
-            "lambda": "λ", "mu": "μ", "pi": "π", "sigma": "σ", "omega": "ω",
-            "times": "×", "cdot": "·", "pm": "±", "infty": "∞",
-            "leq": "≤", "geq": "≥", "neq": "≠", "to": "→", "sum": "∑", "int": "∫"
-        ]
-        let matches = source.matches(of: #/\\([A-Za-z]+)/#)
-        var result = source
-        for match in matches.reversed() {
-            if let symbol = commands[String(match.1)] {
-                result.replaceSubrange(match.range, with: symbol)
+    private static func parse(_ input: inout Substring, depth: Int, grouped: Bool) -> [Self] {
+        var parts: [Self] = []
+        var text = ""
+        func flush() {
+            if !text.isEmpty { parts.append(.text(text)); text = "" }
+        }
+        while let character = input.popFirst() {
+            switch character {
+            case "}" where grouped:
+                flush()
+                return parts
+            case "{":
+                guard depth < 12 else { text.append(character); continue }
+                flush()
+                parts += parse(&input, depth: depth + 1, grouped: true)
+            case "^", "_":
+                guard let argument = argument(&input, depth: depth) else { text.append(character); continue }
+                flush()
+                parts.append(.script(argument, raised: character == "^"))
+            case "\\":
+                let command = input.prefix(while: { $0.isASCII && $0.isLetter })
+                input.removeFirst(command.count)
+                if command.isEmpty {
+                    if let literal = input.popFirst() { text.append(literal) }
+                    else { text.append(character) }
+                } else if ["frac", "dfrac", "tfrac"].contains(command) {
+                    var remaining = input
+                    if let top = argument(&remaining, depth: depth), let bottom = argument(&remaining, depth: depth) {
+                        flush()
+                        parts.append(.fraction(top, bottom))
+                        input = remaining
+                    } else {
+                        text += "\\" + command
+                    }
+                } else if ["left", "right", "displaystyle", "textstyle"].contains(command) {
+                    continue
+                } else {
+                    text += symbols[String(command)] ?? "\\" + command
+                }
+            default:
+                text.append(character.isWhitespace ? " " : character)
             }
         }
-        return result
-            .replacingOccurrences(of: "^2", with: "²")
-            .replacingOccurrences(of: "^3", with: "³")
+        flush()
+        return parts
+    }
+
+    private static func argument(_ input: inout Substring, depth: Int) -> [Self]? {
+        guard depth < 12 else { return nil }
+        input = input.drop(while: { $0.isWhitespace })
+        guard let first = input.popFirst() else { return nil }
+        if first == "{" { return parse(&input, depth: depth + 1, grouped: true) }
+        if first == "\\" {
+            let command = input.prefix(while: { $0.isASCII && $0.isLetter })
+            input.removeFirst(command.count)
+            return [.text(symbols[String(command)] ?? "\\" + command)]
+        }
+        return [.text(String(first))]
+    }
+
+    private static let symbols = [
+        "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "theta": "θ",
+        "lambda": "λ", "mu": "μ", "pi": "π", "sigma": "σ", "omega": "ω",
+        "sin": "sin", "cos": "cos", "tan": "tan", "cot": "cot", "log": "log", "ln": "ln",
+        "times": "×", "cdot": "·", "pm": "±", "infty": "∞", "quad": "  ", "qquad": "    ",
+        "leq": "≤", "geq": "≥", "neq": "≠", "to": "→", "sum": "∑", "int": "∫"
+    ]
+}
+
+private struct FormulaView: View {
+    let source: String
+    @ScaledMetric(relativeTo: .body) private var fontSize = 16.0
+
+    var body: some View {
+        let parts = FormulaPart.parse(source)
+        ViewThatFits(in: .horizontal) {
+            expression(parts, size: fontSize).fixedSize()
+            expression(parts, size: fontSize * 0.83).fixedSize()
+            ScrollView(.horizontal) {
+                expression(parts, size: fontSize).fixedSize()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func expression(_ parts: [FormulaPart], size: Double) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            ForEach(parts.indices, id: \.self) { index in
+                part(parts[index], size: size)
+            }
+        }
+    }
+
+    private func part(_ part: FormulaPart, size: Double) -> AnyView {
+        switch part {
+        case .text(let value):
+            return AnyView(Text(verbatim: value).font(.system(size: size, design: .serif)))
+        case .script(let value, let raised):
+            let offset = size * (raised ? -0.37 : 0.23)
+            return AnyView(expression(value, size: size * 0.72)
+                .alignmentGuide(.firstTextBaseline) { $0[.firstTextBaseline] - offset })
+        case .fraction(let numerator, let denominator):
+            return AnyView(VStack(spacing: 5) {
+                expression(numerator, size: size * 0.88)
+                expression(denominator, size: size * 0.88)
+            }
+            .fixedSize(horizontal: true, vertical: true)
+            .overlay {
+                Capsule().fill(.primary.opacity(0.8)).frame(height: 1)
+            }
+            .alignmentGuide(.firstTextBaseline) { $0.height / 2 + size * 0.28 })
+        }
     }
 }
 
@@ -981,23 +1718,26 @@ private struct EmptyConversationView: View {
     let accent: ThemeAccent
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 7) {
             Image(systemName: "bubble.left.and.bubble.right.fill")
-                .font(.system(size: 26, weight: .medium))
+                .font(.system(size: 25, weight: .medium))
                 .foregroundStyle(accent.color)
-                .frame(width: 54, height: 54)
+                .frame(width: 52, height: 52)
                 .background(accent.surface, in: Circle())
+                .overlay {
+                    Circle().strokeBorder(accent.outline, lineWidth: 0.5)
+                }
                 .accessibilityHidden(true)
             Text("両儀式")
                 .font(.title3.weight(.semibold))
             Text("今天想聊些什么？")
-                .font(.caption)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
     }
 }
 
@@ -1039,89 +1779,233 @@ private enum ChatPhoto {
     }
 }
 
+enum AttachmentRequest {
+    case none, agent, text
+
+    var allowsPhoto: Bool { self != .agent }
+
+    func canSend(text: String, hasPhoto: Bool, isLoadingPhoto: Bool) -> Bool {
+        guard !isLoadingPhoto else { return false }
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return allowsPhoto ? hasText || hasPhoto : hasText && !hasPhoto
+    }
+
+    var title: String {
+        switch self {
+        case .none: return "不请求"
+        case .agent: return "文件附件"
+        case .text: return "文本附件"
+        }
+    }
+
+    var compactTitle: String {
+        switch self {
+        case .none: return "不请求"
+        case .agent: return "文件"
+        case .text: return "文本"
+        }
+    }
+}
+
 private struct ComposerView: View {
     let accent: ThemeAccent
-    let onSend: (String, Bool, Data?) -> Void
+    let onSend: (String, AttachmentRequest, Data?) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var text = ""
-    @State private var requestAttachment = false
+    @State private var attachmentRequest: AttachmentRequest = .none
+    @State private var showAttachmentOptions = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var photo: Data?
     @State private var loadingPhoto = false
     @State private var photoError = false
 
     private var canSend: Bool {
-        !loadingPhoto && (photo != nil || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        attachmentRequest.canSend(text: text, hasPhoto: photo != nil, isLoadingPhoto: loadingPhoto)
+    }
+
+    private var usesStackedAttachmentActions: Bool {
+        dynamicTypeSize >= .xxLarge
+    }
+
+    private var sendHint: String {
+        if canSend { return "发送当前消息" }
+        if loadingPhoto { return "等待照片处理完成" }
+        if attachmentRequest == .agent {
+            return photo == nil ? "请说明需要的文件" : "请先移除照片"
+        }
+        return "输入文字或选择照片后可发送"
+    }
+
+    private var attachmentActions: some View {
+        let isRequesting = attachmentRequest != .none
+        let layout = usesStackedAttachmentActions
+            ? AnyLayout(VStackLayout(spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
+            PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                actionLabel(photo == nil ? "照片" : "更换", systemImage: "photo")
+            }
+            .buttonStyle(.plain)
+            .disabled(!attachmentRequest.allowsPhoto)
+            .opacity(attachmentRequest.allowsPhoto ? 1 : 0.55)
+            .accessibilityLabel(photo == nil ? "发送照片" : "更换照片")
+            .accessibilityHint("选择要随消息发送的照片")
+            .accessibilityIdentifier("composer.photo")
+
+            Divider()
+                .overlay(ChatStyle.hairline)
+
+            Button {
+                showAttachmentOptions = true
+            } label: {
+                actionLabel(
+                    "附件",
+                    systemImage: "paperclip",
+                    selection: isRequesting ? attachmentRequest.compactTitle : nil
+                )
+            }
+            .buttonStyle(.plain)
+            .background(isRequesting ? accent.surface : Color.clear)
+            .accessibilityLabel("请求附件")
+            .accessibilityValue(attachmentRequest.title)
+            .accessibilityHint("请 Agent 在回复中附上文件或文本")
+            .accessibilityIdentifier("composer.attachmentRequest")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(ChatStyle.controlFill)
+        .clipShape(RoundedRectangle(cornerRadius: ChatStyle.controlRadius))
+        .overlay {
+            RoundedRectangle(cornerRadius: ChatStyle.controlRadius)
+                .strokeBorder(ChatStyle.hairline, lineWidth: 0.5)
+        }
+    }
+
+    private func actionLabel(_ title: String, systemImage: String, selection: String? = nil) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: selection == nil ? systemImage : "checkmark.circle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 18)
+                .foregroundStyle(selection == nil ? Color.white.opacity(0.72) : accent.color)
+                .accessibilityHidden(true)
+            Text(selection ?? title)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .multilineTextAlignment(.center)
+        }
+        .foregroundStyle(Color.primary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
+        .contentShape(Rectangle())
+    }
+
+    private var sendButton: some View {
+        Button {
+            onSend(text, attachmentRequest, photo)
+        } label: {
+            Label("发送", systemImage: "arrow.up")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(canSend ? Color.black : ChatStyle.disabledText)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(canSend ? accent.color : Color(white: 0.18), in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(
+                            canSend ? Color.clear : ChatStyle.hairline,
+                            lineWidth: 0.5
+                        )
+                }
+        }
+        .buttonStyle(ComposerSendButtonStyle())
+        .disabled(!canSend)
+        .accessibilityHint(sendHint)
+        .accessibilityIdentifier("composer.send")
     }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 10) {
-                    TextField("说点什么…", text: $text)
-                        .accessibilityHint("轻点后可选择 Apple Watch 系统听写")
-
-                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                        Label(photo == nil ? "添加照片" : "更换照片", systemImage: "photo")
-                    }
-                    if loadingPhoto {
-                        ProgressView("正在处理照片")
-                    } else if let photo {
-                        ChatPhotoPreview(data: photo)
-                        Button("移除照片", role: .destructive) {
-                            selectedPhoto = nil
-                            self.photo = nil
-                        }
-                        Text("照片需要支持视觉输入的模型")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    if photoError {
-                        Text("无法读取照片，请重新选择。")
-                            .font(.caption2)
-                            .foregroundStyle(.red)
-                    }
-
-                    Toggle("请求文本附件", isOn: $requestAttachment)
-                        .font(.subheadline)
-
-                    Button {
-                        onSend(text, requestAttachment, photo)
-                    } label: {
-                        Label("发送", systemImage: "arrow.up")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(canSend ? Color.black : Color.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(canSend ? accent.color : Color(white: 0.15), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                }
-                .padding(.horizontal, 4)
+            VStack(spacing: 0) {
+                composerScroll
+                sendButton
+                    .padding(.horizontal, 4)
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
             }
+            .ignoresSafeArea(.container, edges: .bottom)
             .navigationTitle("输入消息")
+            .confirmationDialog("请求附件", isPresented: $showAttachmentOptions, titleVisibility: .visible) {
+                Button(AttachmentRequest.agent.title) { attachmentRequest = .agent }
+                Button(AttachmentRequest.text.title) { attachmentRequest = .text }
+                if attachmentRequest != .none {
+                    Button(AttachmentRequest.none.title) { attachmentRequest = .none }
+                }
+                Button("取消", role: .cancel) {}
+            }
         }
         .tint(accent.color)
-        .task(id: selectedPhoto) {
-            guard let item = selectedPhoto else { return }
-            loadingPhoto = true
-            photoError = false
-            photo = nil
-            do {
-                let original = try await item.loadTransferable(type: Data.self)
-                try Task.checkCancellation()
-                let compressed = await Task.detached(priority: .userInitiated) {
-                    original.flatMap(ChatPhoto.compress)
-                }.value
-                try Task.checkCancellation()
-                photo = compressed
-                photoError = photo == nil
-            } catch is CancellationError {
-                return
-            } catch {
-                photoError = true
-            }
-            loadingPhoto = false
-        }
+        .task(id: selectedPhoto) { await loadPhoto() }
         .background(Color.black.ignoresSafeArea())
+    }
+
+    private var composerScroll: some View {
+        ScrollView {
+            VStack(spacing: 5) {
+                TextField(
+                    "",
+                    text: $text,
+                    prompt: Text("说点什么…").foregroundColor(Color.white.opacity(0.58))
+                )
+                .foregroundStyle(.white)
+                .accessibilityLabel("消息正文")
+                .accessibilityHint("轻点后可选择 Apple Watch 系统听写")
+
+                attachmentActions
+                if attachmentRequest == .agent {
+                    Text(photo == nil ? "请说明需要的文件。此功能需要启用 Bridge 文件投递。" : "请求文件附件前请先移除照片。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if loadingPhoto {
+                    ProgressView("正在处理照片")
+                } else if let photo {
+                    ChatPhotoPreview(data: photo)
+                    Button("移除照片", role: .destructive) {
+                        selectedPhoto = nil
+                        self.photo = nil
+                    }
+                    Text("照片需要支持视觉输入的模型")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if photoError {
+                    Text("无法读取照片，请重新选择。")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private func loadPhoto() async {
+        guard let item = selectedPhoto else { return }
+        loadingPhoto = true
+        photoError = false
+        photo = nil
+        do {
+            let original = try await item.loadTransferable(type: Data.self)
+            try Task.checkCancellation()
+            let compressed = await Task.detached(priority: .userInitiated) {
+                original.flatMap(ChatPhoto.compress)
+            }.value
+            try Task.checkCancellation()
+            photo = compressed
+            photoError = photo == nil
+        } catch is CancellationError {
+            return
+        } catch {
+            photoError = true
+        }
+        loadingPhoto = false
     }
 }

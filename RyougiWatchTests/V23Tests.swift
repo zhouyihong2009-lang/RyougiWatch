@@ -25,6 +25,56 @@ private final class TestNotificationProvider: NotificationProvider {
 }
 
 final class V23ModelTests: XCTestCase {
+    func testFileRequestRequiresTextAndCannotSendWithAPhoto() {
+        XCTAssertFalse(AttachmentRequest.agent.allowsPhoto)
+        XCTAssertFalse(AttachmentRequest.agent.canSend(text: " \n", hasPhoto: false, isLoadingPhoto: false))
+        XCTAssertFalse(AttachmentRequest.agent.canSend(text: "报告", hasPhoto: true, isLoadingPhoto: false))
+        XCTAssertTrue(AttachmentRequest.agent.canSend(text: "报告", hasPhoto: false, isLoadingPhoto: false))
+    }
+
+    func testOrdinaryAndTextAttachmentRequestsCanSendPhotoButWaitForLoading() {
+        for request in [AttachmentRequest.none, .text] {
+            XCTAssertTrue(request.allowsPhoto)
+            XCTAssertFalse(request.canSend(text: " \n", hasPhoto: false, isLoadingPhoto: false))
+            XCTAssertFalse(request.canSend(text: "说明", hasPhoto: false, isLoadingPhoto: true))
+            XCTAssertTrue(request.canSend(text: "", hasPhoto: true, isLoadingPhoto: false))
+        }
+    }
+
+    func testFileOnlyJobAndMessageHistoryKeepBinaryMetadata() throws {
+        let data = Data(#"{"success":true,"job_id":"d2719b27-f22e-4e25-a17a-29bc4720040f","request_id":"fc94f7d3-f2e0-4248-b212-545c91806eb1","conversation_id":"785d3435-a03e-4024-ad68-b777b2cc4866","status":"completed","result":"","attachments":[{"id":"4a45dab3-567a-4e8f-aa56-08d670cc9eab","name":"报告.pdf","size":12}]}"#.utf8)
+        let job = try JSONDecoder().decode(AsyncChatJob.self, from: data)
+        let file = try XCTUnwrap(job.attachments?.first)
+        let message = Message(role: .assistant, text: "", jobID: job.jobID, attachments: [file])
+        let decoded = try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(message))
+        XCTAssertEqual(decoded, message)
+        let directory = FileManager.default.temporaryDirectory
+        XCTAssertEqual(file.localURL(in: directory)?.lastPathComponent, "报告.pdf")
+        for badName in ["../report.pdf", "..", "x\\x.exe", "\0.mp3"] {
+            XCTAssertNil(AgentAttachment(id: file.id, name: badName, size: 1).localURL(in: directory))
+        }
+    }
+
+    func testManagedCatalogDoesNotReplaceLegacyModels() throws {
+        let data = Data(#"{"success":true,"status":"ok","mode":"mock","capabilities":["managed_providers","agent_file_attachments"],"direct_models":["old"],"managed_models":[{"id":"managed:a:b","name":"Model","provider":"Vendor","efforts":["high","max"],"vision":false}]}"#.utf8)
+        let health = try JSONDecoder().decode(BridgeHealth.self, from: data)
+        XCTAssertTrue(health.supportsManagedProviders)
+        XCTAssertTrue(health.supportsAgentFiles)
+        XCTAssertEqual(health.supportedDirectModels, ["old", "managed:a:b"])
+        XCTAssertEqual(health.availableManagedModels.first?.efforts, ["high", "max"])
+    }
+
+    func testLiveCatalogPreservesProviderOptionsAndRefreshWarning() throws {
+        let data = Data(#"{"success":true,"status":"ok","mode":"mock","capabilities":["live_model_catalog"],"direct_models":["gpt-6.2-sol"],"direct_model_details":[{"id":"gpt-6.2-sol","name":"GPT-6.2 Sol","provider":"TokenFlux","efforts":["low","high"],"vision":true}],"image_models":["gpt-6.2-sol"],"model_catalog_failures":["DeepSeek"],"model_catalog_checked_at":1234}"#.utf8)
+        let health = try JSONDecoder().decode(BridgeHealth.self, from: data)
+        XCTAssertTrue(health.supportsLiveModelCatalog)
+        XCTAssertEqual(health.modelDetails(for: "gpt-6.2-sol")?.efforts, ["low", "high"])
+        XCTAssertEqual(health.modelDetails(for: "gpt-6.2-sol")?.name, "GPT-6.2 Sol")
+        XCTAssertEqual(health.supportedImageModels, ["gpt-6.2-sol"])
+        XCTAssertEqual(health.modelCatalogFailures, ["DeepSeek"])
+        XCTAssertEqual(health.modelCatalogCheckedAt, Date(timeIntervalSince1970: 1234))
+    }
+
     func testTextAttachmentKeepsItsNameAndTextThroughSaveAndSend() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -126,6 +176,7 @@ final class V23ModelTests: XCTestCase {
         settings.thinkingLevel = .high
         settings.showThinkingSummary = true
         settings.directModel = "vendor/fast"
+        settings.modelEfforts = ["provider-one": "high", "provider-two": "max"]
 
         let restored = WatchPreferences(defaults: defaults)
         XCTAssertEqual(restored.replyDisplay, .complete)
@@ -136,6 +187,7 @@ final class V23ModelTests: XCTestCase {
         XCTAssertEqual(restored.thinkingLevel, .high)
         XCTAssertTrue(restored.showThinkingSummary)
         XCTAssertEqual(restored.directModel, "vendor/fast")
+        XCTAssertEqual(restored.modelEfforts, ["provider-one": "high", "provider-two": "max"])
     }
 
     @MainActor
@@ -300,12 +352,25 @@ final class V23ModelTests: XCTestCase {
         XCTAssertTrue(current.supportsAsyncJobs)
     }
 
-    func testThinkingLevelsOnlyOfferRecognizedBridgeValues() throws {
+    func testTangentDoubleAngleRendersAsEquationWithStackedFraction() {
+        let formula = #"\tan(2\theta)=\dfrac{2\tan\theta}{1-\tan^{2}\theta}"#
+        XCTAssertEqual(FormulaPart.parse(formula), [
+            .text("tan(2θ)="),
+            .fraction([.text("2tanθ")], [.text("1-tan"), .script([.text("2")], raised: true), .text("θ")])
+        ])
+        XCTAssertEqual(FormulaPart.parse(#"\frac{1}{x_{n}+\frac{2}{3}}"#), [
+            .fraction([.text("1")], [.text("x"), .script([.text("n")], raised: false), .text("+"),
+                                     .fraction([.text("2")], [.text("3")])])
+        ])
+    }
+
+    func testThinkingLevelsPreserveNewBridgeValuesAndStorageFormat() throws {
         let health = try JSONDecoder().decode(
             BridgeHealth.self,
             from: Data(#"{"success":true,"status":"ok","mode":"openclaw-gateway","thinking_levels":["off","high","max","future"]}"#.utf8)
         )
-        XCTAssertEqual(health.supportedThinkingLevels, [.off, .high, .max])
+        XCTAssertEqual(health.supportedThinkingLevels, [.off, .high, .max, ThinkingLevel(rawValue: "future")])
+        XCTAssertEqual(try JSONEncoder().encode(health.supportedThinkingLevels[3]), Data(#""future""#.utf8))
     }
 
     func testBridgeTokenTrimsWhitespaceFromBuildSettings() {

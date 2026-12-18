@@ -51,14 +51,37 @@ enum ThemeAccent: String, CaseIterable {
     }
 }
 
-enum ThinkingLevel: String, Codable {
-    case off, high, max
+struct ThinkingLevel: RawRepresentable, Hashable, Codable {
+    let rawValue: String
+
+    init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    static let off = Self(rawValue: "off")
+    static let high = Self(rawValue: "high")
+    static let max = Self(rawValue: "max")
 
     var title: String {
-        switch self {
-        case .off: return "关闭"
-        case .high: return "高"
-        case .max: return "最高"
+        switch rawValue {
+        case "off": return "关闭"
+        case "minimal": return "最低"
+        case "low": return "低"
+        case "medium": return "中"
+        case "high": return "高"
+        case "xhigh": return "超高"
+        case "adaptive": return "自适应"
+        case "max": return "最高"
+        default: return rawValue
         }
     }
 }
@@ -67,7 +90,7 @@ enum ThinkingLevel: String, Codable {
 final class WatchPreferences: ObservableObject {
     private enum Key: String {
         case replyDisplay, typingSpeed, chatTextSize, replyNotificationsEnabled, notificationPreview, thinkingLevel
-        case showThinkingSummary, directModel, themeAccent
+        case showThinkingSummary, directModel, themeAccent, modelEfforts, persona, agentEnabled, bridgeWebSearch
 
         var name: String { "Ryougi.settings." + rawValue }
     }
@@ -100,7 +123,21 @@ final class WatchPreferences: ObservableObject {
         didSet { defaults.set(themeAccent.rawValue, forKey: Key.themeAccent.name) }
     }
 
+    @Published var persona: String {
+        didSet { defaults.set(persona, forKey: Key.persona.name) }
+    }
+    @Published var agentEnabled: Bool {
+        didSet { defaults.set(agentEnabled, forKey: Key.agentEnabled.name) }
+    }
+    @Published var bridgeWebSearch: Bool {
+        didSet { defaults.set(bridgeWebSearch, forKey: Key.bridgeWebSearch.name) }
+    }
+
     private let defaults: UserDefaults
+
+    @Published var modelEfforts: [String: String] {
+        didSet { defaults.set(modelEfforts, forKey: Key.modelEfforts.name) }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -109,9 +146,13 @@ final class WatchPreferences: ObservableObject {
         chatTextSize = defaults.string(forKey: Key.chatTextSize.name).flatMap(ChatTextSize.init(rawValue:)) ?? .system
         replyNotificationsEnabled = defaults.object(forKey: Key.replyNotificationsEnabled.name) as? Bool ?? true
         notificationPreview = defaults.object(forKey: Key.notificationPreview.name) as? Bool ?? true
-        thinkingLevel = defaults.string(forKey: Key.thinkingLevel.name).flatMap(ThinkingLevel.init(rawValue:)) ?? .off
+        thinkingLevel = defaults.string(forKey: Key.thinkingLevel.name).map(ThinkingLevel.init(rawValue:)) ?? .off
         showThinkingSummary = defaults.bool(forKey: Key.showThinkingSummary.name)
+        persona = defaults.string(forKey: Key.persona.name) ?? ""
+        agentEnabled = defaults.bool(forKey: Key.agentEnabled.name)
+        bridgeWebSearch = defaults.bool(forKey: Key.bridgeWebSearch.name)
         directModel = defaults.string(forKey: Key.directModel.name)
+        modelEfforts = defaults.dictionary(forKey: Key.modelEfforts.name) as? [String: String] ?? [:]
         themeAccent = defaults.string(forKey: Key.themeAccent.name).flatMap(ThemeAccent.init(rawValue:)) ?? .crimson
     }
 }

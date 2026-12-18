@@ -1,5 +1,13 @@
 # Verification record
 
+## v2.5.2
+
+- The watchOS 26.2 simulator passed 38 XCTest cases, including a regression test for the tangent double-angle formula with a stacked fraction and nested superscript. Unsigned Release builds for generic watchOS hardware succeeded for both Watch schemes.
+- A 40 mm Apple Watch SE simulator displayed the entire double-angle equation, including the fraction rule and squared term.
+- The Bridge passed 54 tests with local synthetic upstreams. The file-delivery plugin passed its Node.js test. The public config and project passed six release-structure checks.
+- The release audit checked private-value matches, credentials, private endpoints and paths, and signing identifiers. The source archive was generated from the audited commit.
+- Device installation and each deployment’s live upstream configuration require validation in the target environment.
+
 ## v2.5.1 · 2026-12-06
 
 - Xcode 26.3 built the unsigned Release for generic watchOS hardware.

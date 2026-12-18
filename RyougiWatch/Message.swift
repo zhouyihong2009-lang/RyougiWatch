@@ -216,7 +216,7 @@ struct AppRequestError: Error, Identifiable, Equatable {
         case "DIRECT_EMPTY_REPLY":
             category = .emptyReply
             stage = .openClaw
-        case "INVALID_MODEL", "DIRECT_UPSTREAM_REJECTED":
+        case "INVALID_MODEL", "DIRECT_UPSTREAM_REJECTED", "DIRECT_REASONING_UNSUPPORTED":
             category = .bridgeRejected
             stage = .openClaw
         case "INVALID_SHOW_THINKING", "PHOTO_UNSUPPORTED", "PHOTO_MODEL_UNSUPPORTED", "INVALID_PHOTO":
@@ -379,6 +379,16 @@ struct AppRequestError: Error, Identifiable, Equatable {
             return ("中转模型返回空回复", "上游已结束请求，但没有返回可显示的文字。", true)
         case "DIRECT_UPSTREAM_REJECTED", "INVALID_MODEL":
             return ("中转模型拒绝请求", "请检查模型名称、服务权限或请求大小。", false)
+        case "DIRECT_REASONING_UNSUPPORTED":
+            return ("当前模型不支持所选推理强度", "请在设置中改用该模型支持的档位或上游默认。", false)
+        case "AGENT_UNAVAILABLE":
+            return ("Agent 未连接", "请在 Bridge 配置 RyougiCodex 使用的 OpenClaw Agent。", false)
+        case "AGENT_INTERRUPTED":
+            return ("Agent 执行中断", "请先检查 OpenClaw 上的执行结果，再决定是否重新发送。", false)
+        case "WEB_SEARCH_FAILED":
+            return ("联网搜索失败", "检查 Bridge 的 Brave Search 配置后重试，或关闭联网搜索。", true)
+        case "WEB_SEARCH_UNAVAILABLE":
+            return ("联网搜索未配置", "请配置 Bridge 的 Brave Search 密钥。", false)
         case "DIRECT_UPSTREAM_UNAVAILABLE":
             return ("中转站暂不可用", "Bridge 无法完成与中转站的连接。", true)
         case "INVALID_SHOW_THINKING":
@@ -386,7 +396,7 @@ struct AppRequestError: Error, Identifiable, Equatable {
         case "PHOTO_UNSUPPORTED":
             return ("Bridge 暂不支持照片", "请更新 Bridge，并使用支持图片的 OpenClaw Gateway 模型后重试。", true)
         case "PHOTO_MODEL_UNSUPPORTED":
-            return ("当前模型不支持图片", "请切换到 DeepSeek Flash 后重新发送照片。", false)
+            return ("当前模型不支持图片", "请选择 Bridge 上已配置的视觉模型，再重新发送照片。", false)
         case "INVALID_PHOTO":
             return ("照片无效", "请选择其他照片后重新发送。", false)
         case "QUEUE_FULL":
@@ -519,6 +529,11 @@ struct PendingRequest: Identifiable, Codable, Equatable {
     var directModel: String? = nil
     var showThinkingSummary: Bool? = nil
     var photo: Data? = nil
+    var reasoningEffort: String? = nil
+    var persona: String? = nil
+    var webSearch: Bool? = nil
+    var agentExtension: String? = nil
+    var regenerateJobID: UUID? = nil
 
     var id: UUID { requestID }
 }
@@ -546,6 +561,14 @@ struct Message: Identifiable, Codable, Equatable {
     let showThinkingSummary: Bool?
     let thinkingLevel: ThinkingLevel?
     let photo: Data?
+    let reasoningEffort: String?
+    let attachments: [AgentAttachment]?
+    var activity: [AgentActivity]?
+    let thinkingPreview: String?
+    let persona: String?
+    let webSearch: Bool?
+    let agentExtension: String?
+    let regenerateJobID: UUID?
 
     init(
         id: UUID = UUID(),
@@ -558,7 +581,15 @@ struct Message: Identifiable, Codable, Equatable {
         directModel: String? = nil,
         showThinkingSummary: Bool? = nil,
         thinkingLevel: ThinkingLevel? = nil,
-        photo: Data? = nil
+        photo: Data? = nil,
+        reasoningEffort: String? = nil,
+        attachments: [AgentAttachment]? = nil,
+        activity: [AgentActivity]? = nil,
+        thinkingPreview: String? = nil,
+        persona: String? = nil,
+        webSearch: Bool? = nil,
+        agentExtension: String? = nil,
+        regenerateJobID: UUID? = nil
     ) {
         self.id = id
         self.role = role
@@ -571,6 +602,14 @@ struct Message: Identifiable, Codable, Equatable {
         self.showThinkingSummary = showThinkingSummary
         self.thinkingLevel = thinkingLevel
         self.photo = photo
+        self.reasoningEffort = reasoningEffort
+        self.attachments = attachments
+        self.activity = activity
+        self.thinkingPreview = thinkingPreview
+        self.persona = persona
+        self.webSearch = webSearch
+        self.agentExtension = agentExtension
+        self.regenerateJobID = regenerateJobID
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -581,7 +620,8 @@ struct Message: Identifiable, Codable, Equatable {
         case requestID
         case jobID
         case deliveryState
-        case directModel, showThinkingSummary, thinkingLevel, photo
+        case directModel, showThinkingSummary, thinkingLevel, photo, reasoningEffort, attachments
+        case activity, thinkingPreview, persona, webSearch, agentExtension, regenerateJobID
     }
 
     init(from decoder: Decoder) throws {
@@ -597,6 +637,14 @@ struct Message: Identifiable, Codable, Equatable {
         showThinkingSummary = try container.decodeIfPresent(Bool.self, forKey: .showThinkingSummary)
         thinkingLevel = try container.decodeIfPresent(ThinkingLevel.self, forKey: .thinkingLevel)
         photo = try container.decodeIfPresent(Data.self, forKey: .photo)
+        reasoningEffort = try container.decodeIfPresent(String.self, forKey: .reasoningEffort)
+        attachments = try container.decodeIfPresent([AgentAttachment].self, forKey: .attachments)
+        regenerateJobID = try container.decodeIfPresent(UUID.self, forKey: .regenerateJobID)
+        agentExtension = try container.decodeIfPresent(String.self, forKey: .agentExtension)
+        webSearch = try container.decodeIfPresent(Bool.self, forKey: .webSearch)
+        persona = try container.decodeIfPresent(String.self, forKey: .persona)
+        thinkingPreview = try container.decodeIfPresent(String.self, forKey: .thinkingPreview)
+        activity = try container.decodeIfPresent([AgentActivity].self, forKey: .activity)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -612,6 +660,14 @@ struct Message: Identifiable, Codable, Equatable {
         try container.encodeIfPresent(showThinkingSummary, forKey: .showThinkingSummary)
         try container.encodeIfPresent(thinkingLevel, forKey: .thinkingLevel)
         try container.encodeIfPresent(photo, forKey: .photo)
+        try container.encodeIfPresent(reasoningEffort, forKey: .reasoningEffort)
+        try container.encodeIfPresent(attachments, forKey: .attachments)
+        try container.encodeIfPresent(regenerateJobID, forKey: .regenerateJobID)
+        try container.encodeIfPresent(agentExtension, forKey: .agentExtension)
+        try container.encodeIfPresent(webSearch, forKey: .webSearch)
+        try container.encodeIfPresent(persona, forKey: .persona)
+        try container.encodeIfPresent(thinkingPreview, forKey: .thinkingPreview)
+        try container.encodeIfPresent(activity, forKey: .activity)
     }
 }
 
